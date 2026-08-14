@@ -1,0 +1,9 @@
+build/
+.cache/
+
+# Niemals Schluessel oder Zertifikate committen
+*.key
+*.pem
+*.crt
+*.csr
+*.p12

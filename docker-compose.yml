@@ -1,0 +1,59 @@
+# fountainer_client_framework — Client-Applikation + lokaler mTLS-Testserver.
+#
+# Mounts:
+#   .                    -> /app    Quellcode + Konfiguration (vboxsf)
+#   ../DO_NOT_COMMIT/CA  -> /certs  Testbed-PKI (read-only, niemals committen)
+#   fcf_build (Volume)   -> /app/build
+#     Named Volume statt Bind-Mount: das vboxsf-Share verliert Exec-Bits,
+#     dort waere das gebaute Binary nicht ausfuehrbar.
+#
+# Typische Aufrufe:
+#   docker compose build
+#   docker compose up -d test-server
+#   docker compose run --rm client build     # nur kompilieren
+#   docker compose run --rm client test      # Unit-Tests (ctest)
+#   docker compose up client                 # bauen + gegen test-server laufen
+#   CLIENT_CONFIG=/app/config/client.json docker compose up client   # ESP32
+
+services:
+  client:
+    build: .
+    image: fountainer_client
+    container_name: fountainer_client
+    working_dir: /app
+    volumes:
+      - .:/app
+      - fcf_build:/app/build
+      - ../DO_NOT_COMMIT/CA:/certs:ro
+    environment:
+      CLIENT_CONFIG: ${CLIENT_CONFIG:-/app/config/client.docker.json}
+      BUILD_TYPE: ${BUILD_TYPE:-Debug}
+    entrypoint: ["bash", "docker/entrypoint.sh"]
+    command: ["run"]
+    # SIGINT soll das saubere Shutdown ausloesen, bevor Docker SIGKILL schickt
+    stop_signal: SIGINT
+    stop_grace_period: 15s
+
+  test-server:
+    image: fountainer_client
+    build: .
+    container_name: fountainer_test_server
+    working_dir: /app
+    volumes:
+      - .:/app
+      - ../DO_NOT_COMMIT/CA:/certs:ro
+    environment:
+      # Dummy-Testbed-Passwort des Server-Keys (DO_NOT_COMMIT/CA/PASSWORDS.md)
+      TLS_KEY_PASSWORD: ${TLS_KEY_PASSWORD:-change-me}
+    command:
+      [
+        "python3", "tools/test_server.py",
+        "--host", "0.0.0.0",
+        "--port", "4443",
+        "--ca", "/certs/root/certs/ca.crt.pem",
+        "--cert", "/certs/server/server.crt.pem",
+        "--key", "/certs/server/server.key.pem",
+      ]
+
+volumes:
+  fcf_build:
