@@ -123,3 +123,4 @@ Dateilayout und Rechte: Konzept §17/§67-§69 (`client.key` 0600).
 Fountain-v2.2-State-Machine, HMAC/Nonces/Sequenzen, dp_read/dp_write,
 OTA-Verhandlung, Multi-Device-Betrieb (Architektur laesst ihn zu,
 keine globalen Singletons — Konzept §72/§73).
+# fountainer_client_framework
