@@ -1,5 +1,20 @@
+# Build-Artefakte (CMake)
 build/
-.cache/
+build-*/
+cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+CTestTestfile.cmake
+Testing/
+compile_commands.json
+*.o
+*.obj
+*.a
+*.so
+*.so.*
+*.dylib
+*.exe
 
 # Niemals Schluessel oder Zertifikate committen
 *.key
@@ -7,3 +22,35 @@ build/
 *.crt
 *.csr
 *.p12
+*.pfx
+*.der
+*.srl
+certs/*
+!certs/README.md
+
+# Secrets / lokale Konfiguration
+.env
+.env.*
+*.local.json
+
+# Python (tools/)
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Editor / IDE
+.cache/
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Claude Code (lokale Einstellungen)
+.claude/settings.local.json
+
+# Logs & Temporaeres
+*.log
+core
+core.*
