@@ -1,126 +1,212 @@
 # fountainer_client_framework
 
-Linux-C++-Framework-Basis fuer die Verbindung zum lokalen `firmware_server`
-des ESP32-S3 (Fountainer). Diese Stufe stellt ausschliesslich die
-**Transport-, Sicherheits- und Verbindungsinfrastruktur** bereit —
-WSS + mTLS, Reconnect, sauberes Shutdown. Die Fountain-v2.2-Protokollschicht
-(hello, HMAC, dp_read, ...) folgt spaeter als eigene Schicht ueber
-`IProtocolHandler`.
+C++20-**Framework** (Boost.Asio/Beast, OpenSSL, nlohmann-json) für den
+Fountain-v2.2-Protokollzugriff auf Fountainer-Geräte (ESP32-S3): lokal per
+**WSS + mTLS** auf Port 4443, später wiederverwendbar im Backend über
+akzeptierten Verbindungen. Die frühere Testprogramm-Struktur
+(`Application` + JSON-`sequence`) ist durch eine typsichere Bibliotheks-API
+ersetzt.
 
-Konzept: [Entwuerfe/fountainer_client_framework_basis.md](Entwuerfe/fountainer_client_framework_basis.md)
-Abstimmung mit der Firmware: `fountainer_firmware/Entwurf/firmware_server_umsetzungsplan.md`
-(Abschnitt „Konsistenz mit fountainer_client").
+Konzept: [Entwuerfe/api_concept_client.md](Entwuerfe/api_concept_client.md) ·
+Umbauplan: [Entwuerfe/umbau_plan.md](Entwuerfe/umbau_plan.md) ·
+Firmware-Gegenstelle: `fountainer_firmware/src/network/local_server`
+
+---
+
+## Die API in 30 Sekunden
+
+```cpp
+#include <fountainer/client.hpp>
+#include <fountainer/datapoints/generated.hpp>
+
+using namespace fountainer;
+using namespace std::chrono_literals;
+
+Client client{Endpoint{"192.168.1.51"}};          // Port 4443, /ws, "fountain"
+
+client.security().set_tls(TlsCredentials::mutual_tls(
+    "ca.crt.pem", "client.crt.pem", "client.key.pem",
+    EndpointIdentityPolicy::VerifyCertificateChainOnly));   // IP + private CA
+client.security().set_hmac(*HmacCredentials::from_file("1", "device.hmac"));
+
+auto info = client.connect();          // Erfolg == Fountain-Session RUNNING
+if (!info) { std::cerr << info.error().to_string() << '\n'; return 1; }
+
+auto p = client.datapoints().read(dp::Fon_Current_Pressure);   // Result<float>
+
+auto wr = client.datapoints().write(dp::Fon_Event_Label, std::uint8_t{7});
+if (wr && !wr->applied()) { /* Remote-Rejection — KEIN Transportfehler */ }
+
+client.polling().every(1s, dp::Fon_Current_Pressure, dp::Fon_Current_State);
+client.polling().every(5s, dp::System_RSSI, dp::System_Uptime);
+client.polling().start();
+
+auto sub = client.datapoints().subscribe(
+    dp::Fon_Current_Pressure,
+    [](const DatapointChange<float>& c) { update_view(c.value); });
+```
+
+Alternativ als Builder (immutable Konfiguration, Konzept §8.3):
+
+```cpp
+auto built = Client::builder(Endpoint{"192.168.1.51"})
+                 .with_tls(TlsCredentials::mutual_tls(ca, crt, key))
+                 .with_hmac(*HmacCredentials::from_file("1", "device.hmac"))
+                 .with_reconnect({.enabled = true, .max_delay = 60s})
+                 .build();          // Result<Client>: Konfigfehler kommen HIER
+if (!built) { /* built.error() */ }
+Client client = std::move(*built);
+```
+
+Weitere Lifecycle-Bausteine: `async_connect()`/`async_disconnect()`
+(`disconnect()` wartet, bis die Verbindung wirklich zu ist) und
+`log::set_sink(...)`, um das Library-Logging in die Anwendung umzuleiten.
+
+Kernprinzipien (Konzept §6):
+
+- **`connect()` gilt erst bei Fountain-`RUNNING`** — die Firmware ignoriert
+  `dp_write`/`command`/`log_*` davor.
+- **`Result<T>`/`Error` statt `null`-JSON**; Remote-Rejection (`rejected`) ist
+  ein Ergebnis (`applied() == false`), kein Fehler.
+- **Typisierte Datenpunkte** aus `dp_list.def` generiert; ein Write auf einen
+  RO-Punkt ist ein **Compile-Fehler** (`WritableDatapoint`-Concept).
+- **`read()` = Netz, `cached()` = lokal, `stage()`/`commit()` = Editor** —
+  kein Getter mit verstecktem Netzwerkzugriff. `validate_staged()` /
+  `validate_constraints()` prüfen Einzelgrenzen **und** die
+  Cross-Field-Regeln der Firmware (`dp_constraints_ok`-Spiegel,
+  `datapoints/constraints.hpp`) schon vor dem Netzwerk;
+  `DatapointRestoreGuard` sichert/restauriert Baselines für Wartung und
+  Tests (RAII).
+- **Ein Poll-Scheduler** statt 104 Timer: Coalescing, Prioritäten
+  (Pump-Off überholt Polling), Rate-Budget unter den 5 Frames/s der Firmware,
+  Fountain-Keepalive gegen deren 300-s-Idle-Timeout.
 
 ## Architektur
 
 ```
-Application → ConnectionManager → WssClient → Beast/Asio/OpenSSL
-                     │
-              IProtocolHandler (Basis: DebugProtocolHandler)
+Anwendung (CLI / Qt / Backend)
+        │
+fountainer::Client                          libfountainer_client
+  datapoints() polling() commands()          (Beast-WSS-Transport,
+  logs() maintenance() events() raw()         eigener IO-Thread)
+        │
+DatapointManager · DatapointPoller
+CommandService · LogService · EventBus      libfountainer_core
+        │                                    (asio-frei, unit-testbar,
+ControllerSession ── RequestDispatcher        Backend-wiederverwendbar)
+  handshake · HMAC · replay · correlation
+        │
+ITextTransport ── WssTransport (Dialer) | FakeTransport | Accepted… (später)
 ```
 
-- `WssClient` kennt keine Fountain-Nachrichtentypen (Konzept §4).
-- Single-Thread: alles laeuft auf `io_context.run()` im Main-Thread.
-- Pro Verbindungsversuch wird eine frische `WssClient`-Instanz erzeugt;
-  der `ConnectionManager` entscheidet ueber Reconnect/Backoff/Stopp.
+**Rolleninversion:** Das Gerät bleibt Fountain-**DEVICE** (sendet `hello`,
+signiert c2s); dieses Framework ist Transport-Client, aber Fountain-
+**CONTROLLER** — `hello_ack` (server_nonce, kid), verifiziert den signierten
+`ota_check`-Proof, antwortet `ota_none` (lokal, `NoUpdatePolicy`), signiert
+Control-Nachrichten (HMAC-SHA256, Anti-Replay).
 
-## Verbindliche Abweichungen von den Konzept-Beispielen
+### Verzeichnisse
 
-Aus dem Umsetzungsplan Firmware-Server:
+| Pfad | Inhalt |
+|---|---|
+| `include/fountainer/` | Public API (`client.hpp`, `result.hpp`, `security.hpp`, …) |
+| `include/fountainer/datapoints/` | `generated.hpp` (104 DPs, **generiert**), Katalog, Codec, Manager, Poller |
+| `include/fountainer/protocol/` | Session, Dispatcher, Auth (Golden Vector), Envelope, META-Tabelle |
+| `include/fountainer/transport/` | `ITextTransport`, Beast-WSS-Implementierung |
+| `apps/fountainer-cli/` | CLI-Werkzeug auf der Public API |
+| `examples/` | `simple_client`, `polling_client`, `config_editor` |
+| `src/Example.cpp` | kommentiertes Lehrbeispiel (`example_class`): die komplette API in einer Klasse, von `connect()` bis `disconnect()` |
+| `tools/` | `generate_datapoints.py`, `client_poll_policy.json`, `fake_device.py`, `integration_test.sh`, `fuzz_maintenance.py` |
+| `test/` | Catch2-Unit-Tests (Dispatcher/Session/Manager/Poller/Logs/Codec …) |
 
-- **Port 4443** (nicht 8443) — `wss://<geraete-ip>:4443/ws`
-- **TX-Frames <= 4096 B** (`kMaxTxFrameSize`, Geraet erzwingt
-  LOCAL_MAX_FRAME_SIZE); RX-Limit 64 KiB
-- **Hostname-Verifikation** `tls.verify_hostname`: `"auto"` (Default) prueft
-  nur bei Domain-Endpunkten; bei IP-Verbindungen gilt CA-Pinning ohne
-  Hostname-Check. `"on"`/`"off"` erzwingen das Verhalten. JSON-Bool wird
-  auf on/off abgebildet.
-- Subprotocol `fountain`, nur Text-Frames, **kein Bearer-Header**.
+### Generierter Datenpunktkatalog
 
-## Ausfuehrung in Docker (Standard)
+`dp_list.def` der Firmware ist die **einzige Quelle der Wahrheit**:
 
-Die gesamte Applikation laeuft im Container; Quellcode, Konfiguration und
-Zertifikate kommen per Volume:
+```
+python3 tools/generate_datapoints.py            # erzeugt generated.hpp neu
+python3 tools/generate_datapoints.py --check    # CI-Pruefung auf Aktualitaet
+```
 
-- `.` → `/app` (Quellcode + Config)
-- `../DO_NOT_COMMIT/CA` → `/certs` (Testbed-PKI, read-only)
-- Named Volume `fcf_build` → `/app/build` (CIFS/Netzwerk-Share verliert
-  Exec-Bits — das Binary muss in einem Docker-Volume liegen)
+Die Poll-Klassen (Realtime 1 s / Status 5 s / Config 60 s / OnConnect /
+Disabled) sind **Client-Policy** und liegen im Overlay
+`tools/client_poll_policy.json`, nicht in `dp_list.def`. `generated.hpp`
+trägt einen Schema-Hash (`kDatapointSchemaHash`) für Mismatch-Erkennung.
+
+## Verbindliche Firmware-Eckdaten
+
+- `wss://<geräte-ip>:4443/ws`, Subprotocol `fountain`, **mTLS Pflicht**,
+  **nur Text-Frames**, **1 Client-Slot** (`LOCAL_SERVER_MAX_CLIENTS=1`).
+- TX ≤ **4096 B** (größere Frames töten die Session), RX bis 64 KiB
+  (Log-Batches ≤ ~24 KB Nutzdaten).
+- Rate-Limit 5 Frames/s (Burst 20, 3 Strikes/10 s ⇒ Disconnect) — das
+  Dispatcher-Budget bleibt mit 4/s (Burst 8) darunter.
+- Idle-Timeout **300 s ohne empfangenen Frame**; WS-Pings zählen nicht ⇒ der
+  Poller sendet nach 240 s Stille einen Fountain-Keepalive
+  (`dp_read System_Uptime`).
+- `dp_read` mit `names=[]` liefert lokal **nur die 53 VOLATILE-Punkte** ⇒
+  `read_all()` sendet immer alle 104 Namen explizit.
+- `U64`-Datenpunkte reisen als **16-stelliger Hex-String**
+  (`Device_Serial_Number` = `000001C0C01FA82A`), `STR` < 64 Bytes,
+  `BOOL` als echtes JSON-Bool.
+- Kommandos: `set_state{On,Off,Auto,Manual}`, `turn_on_duration`
+  (30-s-Schritte), `restart`, `reboot`; Diagnose `wd_fault`/`link_fault` nur
+  über `maintenance().diagnostics()` + `ClientOptions::enable_test_commands`.
+
+## Bauen & Testen (Docker)
 
 ```bash
 docker compose build
-docker compose up -d test-server        # lokaler mTLS-WSS-Echoserver
-docker compose up client                # bauen + starten (client.docker.json)
+docker compose run --rm client build     # kompilieren -> fcf_build-Volume
+docker compose run --rm client test      # Unit-Tests (ctest)
 
-docker compose run --rm client build    # nur kompilieren
-docker compose run --rm client test     # Unit-Tests (ctest)
+# CLI gegen ein Geraet (Config wie bisher):
+CLIENT_CONFIG=/app/config/client.fnt-000001.json \
+    docker compose run --rm client runonly info
+    # ... read-all | read <name...> | write <name>=<wert...> |
+    #     watch [ms] [name...] | logs [all|prev] | command ... |
+    #     raw <type> [json]    | script
 
-# gegen das echte Geraet (sobald der firmware_server existiert):
-CLIENT_CONFIG=/app/config/client.json docker compose up client
+# Integrationstest gegen das Fake-Device (braucht kein Geraet):
+bash tools/integration_test.sh
 ```
 
-`docker compose stop client` sendet SIGINT (`stop_signal`) und loest das
-kontrollierte Shutdown aus (Exit-Code 0).
+`tools/fake_device.py` emuliert den lokalen Firmware-Server (Geräterolle,
+`fountain_proto` als Protokollreferenz, mTLS, 1 Slot, VOLATILE-Eigenheit,
+gekürzte Log-Batches, optional `--push` für spontane Reports/Alerts).
 
-## Konfiguration
-
-`config/client.docker.json` — lokaler Testserver (`test-server:4443`).
-`config/client.json` — Vorlage fuer das Testbed-Geraet (192.168.1.51:4443).
-Client-Identitaet: `service-laptop-01` aus `DO_NOT_COMMIT/CA/clients/`
-(pro Client eine eigene Identitaet, Konzept §15).
-
-Private Keys: nur Dateipfade in der Konfiguration, niemals Inhalte —
-nicht in Git, nicht in Logs (Konzept §14/§52; `.gitignore` blockt
-`*.key`/`*.pem`/`*.crt`).
-
-## Tests
+**Hardware-Test** (`test/hardware/Test.cpp`, Target `hardware_test`) — die
+Safe-Matrix aus Konzept §25/§26 gegen ein echtes Gerät, komplett über die
+Public API: Plausibilität aller 104 Datenpunkte, Grenzwerte aller
+numerischen RW-Punkte (min/max atomar, Druckkette als konsistente Kette),
+Firmware-Negativtests, Staging/Commit, Commands, Log-Pagination,
+Polling/Subscriptions, `DatapointRestoreGuard`-Baseline-Restore:
 
 ```bash
-docker compose run --rm client test     # Unit-Tests (Catch2)
-bash tools/integration_test.sh          # Ende-zu-Ende auf dem Host
+docker compose run --rm --entrypoint "" client     /app/build/test/hardware_test /app/config/client.fnt-000001.json
 ```
 
-Der Integrationstest deckt ab: Unit-Tests, mTLS+WSS+Echo (TX/RX),
-Server-Ausfall → Backoff, automatischer Reconnect, SIGINT → Exit 0,
-falsche CA → `authentication`-Klassifizierung mit langsamem Retry (300 s,
-fuellt keine Auth-Failure-Strikes des Geraets).
+Stand 16.08. gegen das Devkit (fw 4.34.0): **73 PASS / 0 FAIL**. Dabei
+dokumentierte Firmware-Befunde (lokaler Server verliert TX-Frames > ~10 KB;
+kein `unknown`-Feld im lokalen `dp_read`; `System_*` nur im 5-s-Zyklus
+aktuell) stehen in `Entwuerfe/umbau_plan.md` §6.
 
-ASan/UBSan-Lauf (eigenes Build-Verzeichnis im Container):
+Verifikationsstand 2026-08-16 (Iteration 3, s. Umbauplan §5/§6):
+93 Unit-Testfälle / 817 Assertions grün (auch unter ASan/UBSan);
+Fake-Device-Integrationstest 7/7 grün; Hardware-Test am Devkit
+73 PASS / 0 FAIL (inkl. Grenzwerte + Cross-Field-Constraints).
 
-```bash
-docker compose run --rm --entrypoint bash client -c '
-  cmake -S /app -B /tmp/asan -DCMAKE_BUILD_TYPE=Debug \
-    -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined" \
-    -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined" &&
-  cmake --build /tmp/asan -j4 && /tmp/asan/test/unit_tests'
-```
+## Zertifikate & Schlüssel
 
-## Fehlerklassifizierung / Reconnect
+Testbed-PKI wird read-only nach `/certs` gemountet (`../DO_NOT_COMMIT/CA`),
+Geräte-HMAC-Keys nach `/secrets` — Details in `certs/README.md`. Schlüssel
+niemals in Git/Logs/Binary; `test/fixtures/fake_device.hmac` ist der
+öffentliche Golden-Vector-Testkey, kein Geheimnis.
 
-| Klasse | Ausloeser (Beispiele) | Verhalten |
-|---|---|---|
-| `temporary` | Geraet aus, Timeout, Reset, WLAN weg, Slots voll | Backoff 1→2→4→...→30 s |
-| `protocol` | Antwort ohne WebSocket-Upgrade, falscher Pfad | wie temporary |
-| `authentication` | falsche CA, abgelehntes Client-Zertifikat | Retry erst nach 300 s |
-| `configuration` / `fatal` | kaputte Dateien (faellt schon beim Start auf) | Stopp, Exit-Code 1 |
+## Backend-Ausblick (Konzept §22/§30)
 
-## Spaeterer systemd-Betrieb (nativ, ohne Docker)
-
-Das Binary ist dafuer vorbereitet (SIGTERM-Handling, Exit-Codes,
-`Restart=on-failure` ergaenzt den internen Reconnect):
-
-```ini
-[Service]
-User=fountainer
-ExecStart=/usr/local/bin/fountainer_client /etc/fountainer/client.json
-Restart=on-failure
-```
-
-Dateilayout und Rechte: Konzept §17/§67-§69 (`client.key` 0600).
-
-## Bewusste Nicht-Ziele dieser Stufe
-
-Fountain-v2.2-State-Machine, HMAC/Nonces/Sequenzen, dp_read/dp_write,
-OTA-Verhandlung, Multi-Device-Betrieb (Architektur laesst ihn zu,
-keine globalen Singletons — Konzept §72/§73).
-# fountainer_client_framework
+`fountainer_core` kennt keinen Socket: `ControllerSession` +
+`RequestDispatcher` + `DatapointManager` arbeiten über `ITextTransport` und
+injizierte Uhren. Für das Backend fehlen nur `AcceptedWssTransport`,
+`DeviceRegistry` und ein `CredentialProvider` (DB/Vault) — die
+Domänen-API (`device.datapoints().cached(...)`) bleibt identisch.

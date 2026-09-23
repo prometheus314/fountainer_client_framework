@@ -265,3 +265,139 @@ TEST_CASE("unknown log level fails")
             R"(, "logging": { "level": "loud" } })")),
         std::runtime_error);
 }
+
+TEST_CASE("fountain section absent -> protocol layer disabled")
+{
+    ConfigFixture fx;
+
+    const auto config = load_config(fx.write_config(
+        R"({ "device": { "host": "h" }, )" + fx.tls_block() + " }"));
+
+    CHECK_FALSE(config.fountain.enabled);
+}
+
+TEST_CASE("fountain section is parsed with defaults")
+{
+    ConfigFixture fx;
+
+    {
+        std::ofstream key(fx.path("hmac.key"));
+        key << "000102030405060708090a0b0c0d0e0f"
+               "101112131415161718191a1b1c1d1e1f\n";
+    }
+
+    const auto config = load_config(fx.write_config(
+        R"({ "device": { "host": "h" }, )" + fx.tls_block() +
+        R"(, "fountain": {
+            "device_id": "fnt-000001",
+            "serial": "00464E5400000001",
+            "hmac_key_file": ")" + fx.path("hmac.key") + R"("
+        } })"));
+
+    CHECK(config.fountain.enabled);
+    CHECK(config.fountain.device_id == "fnt-000001");
+    CHECK(config.fountain.serial == "00464E5400000001");
+    CHECK(config.fountain.kid == "1");
+    CHECK(config.fountain.handshake_timeout == std::chrono::seconds(15));
+    CHECK(config.fountain.dp_read_on_ready);
+}
+
+TEST_CASE("fountain section without device_id or key file fails")
+{
+    ConfigFixture fx;
+
+    CHECK_THROWS_AS(
+        load_config(fx.write_config(
+            R"({ "device": { "host": "h" }, )" + fx.tls_block() +
+            R"(, "fountain": { "hmac_key_file": ")" + fx.path("ca.crt") +
+            R"(" } })")),
+        std::runtime_error);
+
+    CHECK_THROWS_AS(
+        load_config(fx.write_config(
+            R"({ "device": { "host": "h" }, )" + fx.tls_block() +
+            R"(, "fountain": {
+                "device_id": "fnt-000001",
+                "hmac_key_file": ")" + fx.path("missing.key") + R"("
+            } })")),
+        std::runtime_error);
+}
+
+TEST_CASE("idle_timeout defaults to 60s, 0 disables, negative fails")
+{
+    ConfigFixture fx;
+
+    CHECK(load_config(fx.write_config(
+              R"({ "device": { "host": "h" }, )" + fx.tls_block() + " }"))
+              .connection.idle_timeout == std::chrono::seconds(60));
+
+    CHECK(load_config(fx.write_config(
+              R"({ "device": { "host": "h" }, )" + fx.tls_block() +
+              R"(, "connection": { "idle_timeout_s": 0 } })"))
+              .connection.idle_timeout == std::chrono::seconds(0));
+
+    CHECK_THROWS_AS(
+        load_config(fx.write_config(
+            R"({ "device": { "host": "h" }, )" + fx.tls_block() +
+            R"(, "connection": { "idle_timeout_s": -5 } })")),
+        std::runtime_error);
+}
+
+TEST_CASE("fountain sequence is parsed with per-step defaults")
+{
+    ConfigFixture fx;
+    {
+        std::ofstream key(fx.path("hmac.key"));
+        key << "000102030405060708090a0b0c0d0e0f"
+               "101112131415161718191a1b1c1d1e1f\n";
+    }
+
+    const auto config = load_config(fx.write_config(
+        R"({ "device": { "host": "h" }, )" + fx.tls_block() +
+        R"(, "fountain": {
+            "device_id": "fnt-000001",
+            "hmac_key_file": ")" + fx.path("hmac.key") + R"(",
+            "loop": true,
+            "sequence": [
+                { "type": "dp_read", "body": { "names": [] } },
+                { "type": "dp_write", "body": { "dp": { "Fon_Event_Label": 3 } },
+                  "delay_ms": 500, "timeout_s": 4 }
+            ]
+        } })"));
+
+    REQUIRE(config.fountain.enabled);
+    CHECK(config.fountain.loop);
+    REQUIRE(config.fountain.sequence.size() == 2);
+
+    const auto& s0 = config.fountain.sequence[0];
+    CHECK(s0.type == "dp_read");
+    CHECK(s0.delay == std::chrono::milliseconds(0));      // default
+    CHECK(s0.timeout == std::chrono::seconds(10));         // default
+    CHECK(s0.body.at("names").empty());
+
+    const auto& s1 = config.fountain.sequence[1];
+    CHECK(s1.type == "dp_write");
+    CHECK(s1.delay == std::chrono::milliseconds(500));
+    CHECK(s1.timeout == std::chrono::seconds(4));
+    CHECK(s1.body.at("dp").at("Fon_Event_Label") == 3);
+}
+
+TEST_CASE("fountain sequence with unknown message type fails")
+{
+    ConfigFixture fx;
+    {
+        std::ofstream key(fx.path("hmac.key"));
+        key << "000102030405060708090a0b0c0d0e0f"
+               "101112131415161718191a1b1c1d1e1f\n";
+    }
+
+    CHECK_THROWS_AS(
+        load_config(fx.write_config(
+            R"({ "device": { "host": "h" }, )" + fx.tls_block() +
+            R"(, "fountain": {
+                "device_id": "fnt-000001",
+                "hmac_key_file": ")" + fx.path("hmac.key") + R"(",
+                "sequence": [ { "type": "definitely_not_real" } ]
+            } })")),
+        std::runtime_error);
+}

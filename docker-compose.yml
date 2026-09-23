@@ -13,7 +13,7 @@
 #   docker compose run --rm client build     # nur kompilieren
 #   docker compose run --rm client test      # Unit-Tests (ctest)
 #   docker compose up client                 # bauen + gegen test-server laufen
-#   CLIENT_CONFIG=/app/config/client.json docker compose up client   # ESP32
+#   CLIENT_CONFIG=/app/config/client.fnt-000001.json docker compose up client  # Devkit
 
 services:
   client:
@@ -25,6 +25,8 @@ services:
       - .:/app
       - fcf_build:/app/build
       - ../DO_NOT_COMMIT/CA:/certs:ro
+      # HMAC-Keys der Geraete (fountain.hmac_key_file) — read-only, nie im Repo
+      - ../DO_NOT_COMMIT/production_secrets:/secrets:ro
     environment:
       CLIENT_CONFIG: ${CLIENT_CONFIG:-/app/config/client.docker.json}
       BUILD_TYPE: ${BUILD_TYPE:-Debug}
@@ -33,6 +35,68 @@ services:
     # SIGINT soll das saubere Shutdown ausloesen, bevor Docker SIGKILL schickt
     stop_signal: SIGINT
     stop_grace_period: 15s
+
+  # --- Multi-Client-Testkampagne (ACHTUNG: lokaler Server hat nur noch
+  # 1 Slot, LOCAL_SERVER_MAX_CLIENTS=1 — Clients laufen NACHEINANDER) -------
+  # Zuerst EINMAL bauen: docker compose run --rm client build
+  # Dann z. B.:  docker compose up client_reader
+  # Alle teilen das fcf_build-Volume -> "runonly" baut NICHT (keine Races).
+  # "script" spielt fountain.sequence der jeweiligen Config ab.
+  client_reader:
+    image: fountainer_client
+    container_name: fnt_client_reader
+    working_dir: /app
+    volumes: &fnt_client_volumes
+      - .:/app
+      - fcf_build:/app/build
+      - ../DO_NOT_COMMIT/CA:/certs:ro
+      - ../DO_NOT_COMMIT/production_secrets:/secrets:ro
+    environment:
+      CLIENT_CONFIG: /app/config/fnt-000001.reader.json
+    entrypoint: ["bash", "docker/entrypoint.sh"]
+    command: ["runonly", "script"]
+    stop_signal: SIGINT
+    stop_grace_period: 15s
+    profiles: ["campaign"]
+
+  client_writer:
+    image: fountainer_client
+    container_name: fnt_client_writer
+    working_dir: /app
+    volumes: *fnt_client_volumes
+    environment:
+      CLIENT_CONFIG: /app/config/fnt-000001.writer.json
+    entrypoint: ["bash", "docker/entrypoint.sh"]
+    command: ["runonly", "script"]
+    stop_signal: SIGINT
+    stop_grace_period: 15s
+    profiles: ["campaign"]
+
+  client_logger:
+    image: fountainer_client
+    container_name: fnt_client_logger
+    working_dir: /app
+    volumes: *fnt_client_volumes
+    environment:
+      CLIENT_CONFIG: /app/config/fnt-000001.logger.json
+    entrypoint: ["bash", "docker/entrypoint.sh"]
+    command: ["runonly", "script"]
+    stop_signal: SIGINT
+    stop_grace_period: 15s
+    profiles: ["campaign"]
+
+  client_commander:
+    image: fountainer_client
+    container_name: fnt_client_commander
+    working_dir: /app
+    volumes: *fnt_client_volumes
+    environment:
+      CLIENT_CONFIG: /app/config/fnt-000001.commander.json
+    entrypoint: ["bash", "docker/entrypoint.sh"]
+    command: ["runonly", "script"]
+    stop_signal: SIGINT
+    stop_grace_period: 15s
+    profiles: ["campaign"]
 
   test-server:
     image: fountainer_client

@@ -7,6 +7,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "fountainer/protocol/fountain_messages.hpp"
+
 namespace fountainer {
 
 namespace {
@@ -68,6 +70,10 @@ void validate(const Config& config)
         throw std::runtime_error(
             "connection.reconnect_max_s must be >= reconnect_initial_s");
     }
+    if (config.connection.idle_timeout < std::chrono::seconds::zero()) {
+        throw std::runtime_error(
+            "connection.idle_timeout_s must be >= 0 (0 disables keepalive)");
+    }
 
     const auto& level = config.logging.level;
     if (level != "trace" && level != "debug" && level != "info" &&
@@ -75,6 +81,28 @@ void validate(const Config& config)
         throw std::runtime_error(
             "logging.level must be trace|debug|info|warn|error: '" +
             level + "'");
+    }
+
+    if (config.fountain.enabled) {
+        if (config.fountain.device_id.empty()) {
+            throw std::runtime_error("fountain.device_id is missing");
+        }
+        if (config.fountain.kid.empty()) {
+            throw std::runtime_error("fountain.kid is missing");
+        }
+        // Nur Existenz/Pfad hier; den INHALT prueft load_hmac_key_file()
+        // beim Start des Handlers (ebenfalls vor dem ersten Connect).
+        require_file(config.fountain.hmac_key_file, "fountain.hmac_key_file");
+        if (config.fountain.handshake_timeout <= std::chrono::seconds::zero()) {
+            throw std::runtime_error("fountain.handshake_timeout_s must be > 0");
+        }
+        for (const auto& step : config.fountain.sequence) {
+            if (protocol::find_meta(step.type) == nullptr) {
+                throw std::runtime_error(
+                    "fountain.sequence: unknown message type '" + step.type +
+                    "'");
+            }
+        }
     }
 }
 
@@ -147,10 +175,43 @@ Config load_config(const std::string& path)
             config.connection.reconnect_max =
                 read_seconds(connection, "reconnect_max_s",
                              config.connection.reconnect_max);
+            config.connection.idle_timeout =
+                read_seconds(connection, "idle_timeout_s",
+                             config.connection.idle_timeout);
         }
 
         if (json.contains("logging")) {
             config.logging.level = json.at("logging").value("level", "info");
+        }
+
+        if (json.contains("fountain")) {
+            const auto& fountain = json.at("fountain");
+
+            config.fountain.enabled = true;
+            config.fountain.device_id = fountain.value("device_id", "");
+            config.fountain.serial = fountain.value("serial", "");
+            config.fountain.kid = fountain.value("kid", "1");
+            config.fountain.hmac_key_file =
+                fountain.value("hmac_key_file", "");
+            config.fountain.handshake_timeout =
+                read_seconds(fountain, "handshake_timeout_s",
+                             config.fountain.handshake_timeout);
+            config.fountain.dp_read_on_ready =
+                fountain.value("dp_read_on_ready", true);
+            config.fountain.loop = fountain.value("loop", false);
+
+            if (fountain.contains("sequence")) {
+                for (const auto& entry : fountain.at("sequence")) {
+                    FountainStep step;
+                    step.type = entry.value("type", "");
+                    step.body = entry.value("body", nlohmann::json::object());
+                    step.delay = std::chrono::milliseconds(
+                        entry.value("delay_ms", 0));
+                    step.timeout = std::chrono::seconds(
+                        entry.value("timeout_s", 10));
+                    config.fountain.sequence.push_back(std::move(step));
+                }
+            }
         }
     } catch (const nlohmann::json::exception& e) {
         throw std::runtime_error("invalid JSON in " + path + ": " + e.what());

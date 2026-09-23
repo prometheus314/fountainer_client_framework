@@ -1,0 +1,44 @@
+{
+  "_comment": "Devkit FNT-000001 \u2014 Rolle 'reader' (Testkampagne). DHCP-IP vor Nutzung pruefen; NIE 192.168.1.51.",
+  "device": {
+    "host": "192.168.1.101",
+    "port": 4443,
+    "path": "/ws",
+    "websocket_subprotocol": "fountain"
+  },
+  "tls": {
+    "ca_file": "/certs/root/certs/ca.crt.pem",
+    "client_cert_file": "/certs/clients/service-laptop-01.crt",
+    "client_key_file": "/certs/clients/service-laptop-01.key",
+    "verify_peer": true,
+    "use_mtls": true,
+    "verify_hostname": false
+  },
+  "connection": {
+    "auto_reconnect": true,
+    "connect_timeout_s": 30,
+    "reconnect_initial_s": 1,
+    "reconnect_max_s": 20
+  },
+  "logging": {
+    "level": "info"
+  },
+  "fountain": {
+    "device_id": "fnt-000001",
+    "serial": "00464E5400000001",
+    "kid": "1",
+    "hmac_key_file": "/secrets/FNT-000001/hmac.key",
+    "handshake_timeout_s": 15,
+    "dp_read_on_ready": false,
+    "loop": true,
+    "sequence": [
+      {
+        "type": "dp_read",
+        "body": {
+          "names": []
+        },
+        "delay_ms": 2000
+      }
+    ]
+  }
+}

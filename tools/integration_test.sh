@@ -1,91 +1,107 @@
 #!/usr/bin/env bash
 # Copyright (c) 2026 Melowsyne Unipessoal Lda, All Rights Reserved.
 #
-# Integrationstest der Transportbasis gegen den lokalen mTLS-Testserver.
-# Laeuft auf dem Host (braucht docker compose); Aufruf:
+# Integrationstest des Frameworks gegen das Fake-Device (tools/fake_device.py,
+# Geraeterolle mit fountain_proto als Protokollreferenz).
+# Laeuft auf dem Host (braucht docker compose + python3-websockets); Aufruf:
 #     bash tools/integration_test.sh
 #
-# Szenarien (Konzept §60-§63):
+# Szenarien:
 #   1. Unit-Tests im Container
-#   2. Verbindung + Echo (TX/RX ueber den DebugProtocolHandler)
-#   3. Server weg -> ReconnectWait mit Backoff
-#   4. Server wieder da -> automatischer Reconnect
-#   5. SIGINT -> sauberes Shutdown, Exit-Code 0
-#   6. Falsche CA -> authentication, langsamer Retry (kein Endlos-Reconnect)
+#   2. connect() == Fountain RUNNING; info liefert die Geraeteidentitaet
+#   3. read-all (104 explizite Namen)
+#   4. write + Readback, Remote-Rejection als Ergebnis
+#   5. Log-Pull mit Pagination (gekuerzte Batches)
+#   6. command set_state
+#   7. Reconnect nach Serverneustart
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-fail() { echo "FAIL: $*" >&2; exit 1; }
+CA="../DO_NOT_COMMIT/CA/root/certs/ca.crt.pem"
+CERT="../DO_NOT_COMMIT/CA/server/server.crt.pem"
+KEY="../DO_NOT_COMMIT/CA/server/server.key.pem"
+KEY_PW="${TLS_KEY_PASSWORD:-change-me}"
+PORT=4444
+CFG=/app/config/client.fake.json
+
+fail() { echo "FAIL: $*" >&2; cleanup; exit 1; }
 ok()   { echo "OK:   $*"; }
 
-# Wartet, bis das Log des Containers $1 das Muster $2 enthaelt (Timeout $3 s)
-wait_for_log() {
-    local container="$1" pattern="$2" timeout="${3:-30}" waited=0
-    while ! docker logs "${container}" 2>&1 | grep -q "${pattern}"; do
-        sleep 1
-        waited=$((waited + 1))
-        if [ "${waited}" -ge "${timeout}" ]; then
-            docker logs --tail 20 "${container}" >&2 || true
-            fail "'${pattern}' nicht in ${container}-Log (${timeout}s)"
-        fi
-    done
+FAKE_PID=""
+cleanup() {
+    [ -n "${FAKE_PID}" ] && kill "${FAKE_PID}" 2>/dev/null || true
+    docker rm -f fcf_it_watch >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+
+start_fake() {
+    python3 tools/fake_device.py --port "${PORT}" --ca "${CA}" --cert "${CERT}" \
+        --key "${KEY}" --key-password "${KEY_PW}" --push \
+        > /tmp/fake_device.log 2>&1 &
+    FAKE_PID=$!
+    sleep 2
+    kill -0 "${FAKE_PID}" || fail "fake_device startet nicht (s. /tmp/fake_device.log)"
+}
+
+cli() {
+    CLIENT_CONFIG="${CFG}" docker compose run --rm client runonly "$@" 2>&1
 }
 
 echo "== Build =="
 docker compose build >/dev/null
-docker compose down --remove-orphans >/dev/null 2>&1 || true
+docker compose run --rm client build >/dev/null || fail "Build"
 
 echo "== 1. Unit-Tests =="
 docker compose run --rm client test >/dev/null || fail "Unit-Tests"
 ok "Unit-Tests"
 
-echo "== 2. Verbindung + Echo =="
-docker compose up -d test-server >/dev/null 2>&1
-docker compose up -d client >/dev/null 2>&1
-wait_for_log fountainer_client "CONNECTION connected" 60
-wait_for_log fountainer_client "message received: hello from test_server" 15
-wait_for_log fountainer_client "message received: ping from fountainer_client" 15
-ok "mTLS + WSS + Echo (TX und RX)"
+start_fake
 
-echo "== 3. Server weg -> Backoff =="
-docker compose stop test-server >/dev/null 2>&1
-wait_for_log fountainer_client "reconnect in" 30
-ok "ReconnectWait mit Backoff"
+echo "== 2. connect/info =="
+out="$(cli info)" || fail "info"
+echo "${out}" | grep -q "device_id: esp32-fake01" || fail "info: Identitaet fehlt"
+echo "${out}" | grep -q "session established" || fail "info: kein Fountain-RUNNING"
+ok "connect() == RUNNING, ConnectionInfo vollstaendig"
 
-echo "== 4. Server wieder da -> Reconnect =="
-marker=$(docker logs fountainer_client 2>&1 | grep -c "CONNECTION connected" || true)
-docker compose start test-server >/dev/null 2>&1
-waited=0
-until [ "$(docker logs fountainer_client 2>&1 | grep -c 'CONNECTION connected')" -gt "${marker}" ]; do
-    sleep 2
-    waited=$((waited + 2))
-    [ "${waited}" -ge 90 ] && fail "kein automatischer Reconnect nach 90s"
-done
-ok "automatischer Reconnect"
+echo "== 3. read-all =="
+out="$(cli read-all)" || fail "read-all"
+echo "${out}" | grep -q "^104 datapoints" || fail "read-all: nicht 104 Datenpunkte"
+ok "read-all liefert alle 104 Datenpunkte"
 
-echo "== 5. SIGINT -> sauberes Shutdown =="
-docker compose stop client >/dev/null 2>&1   # stop_signal: SIGINT
-exit_code=$(docker inspect --format '{{.State.ExitCode}}' fountainer_client)
-[ "${exit_code}" = "0" ] || fail "Exit-Code ${exit_code} statt 0"
-docker logs fountainer_client 2>&1 | grep -q "APP        stopped" ||
-    fail "kein 'APP stopped' im Log"
-ok "SIGINT -> Exit-Code 0"
+echo "== 4. write =="
+out="$(cli write Fon_Min_Pressure=2.2)" || fail "write"
+echo "${out}" | grep -q "applied" || fail "write: nicht applied"
+echo "${out}" | grep -q "Fon_Min_Pressure = 2.20 bar" || fail "write: Readback fehlt"
+out="$(cli write Fon_Event_Label=99 || true)"
+echo "${out}" | grep -q "out_of_range" || fail "write: out_of_range nicht erkannt"
+ok "write mit Readback + Validierung"
 
-echo "== 6. Falsche CA -> authentication =="
-badca_log=$(docker compose run --rm --entrypoint bash client -c '
-    openssl req -x509 -newkey rsa:2048 -nodes -keyout /tmp/badca.key \
-        -out /tmp/badca.crt -days 1 -subj "/CN=Evil Test CA" >/dev/null 2>&1
-    cmake --build /app/build -j"$(nproc)" >/dev/null 2>&1
-    timeout 10 /app/build/fountainer_client /app/config/client.badca.json 2>&1
-    exit 0')
-echo "${badca_log}" | grep -q "\[authentication\]" ||
-    fail "TLS-Fehler nicht als authentication klassifiziert"
-echo "${badca_log}" | grep -q "reconnect in 300 seconds" ||
-    fail "kein langsamer Auth-Retry (300s)"
-ok "authentication-Klassifizierung + langsamer Retry"
+echo "== 5. logs (Pagination) =="
+out="$(cli logs all)" || fail "logs all"
+echo "${out}" | grep -q "^199 records" || fail "logs: Pagination unvollstaendig"
+ok "199 Records ueber gekuerzte Batches"
 
-docker compose down >/dev/null 2>&1 || true
+echo "== 6. command =="
+out="$(cli command set_state Off)" || fail "command"
+echo "${out}" | grep -q "set_state: applied" || fail "command: nicht applied"
+ok "command set_state Off"
+
+echo "== 7. Reconnect =="
+CLIENT_CONFIG="${CFG}" docker compose run --name fcf_it_watch -d client \
+    runonly watch 1000 System_Uptime >/dev/null 2>&1
+sleep 4
+kill "${FAKE_PID}"; FAKE_PID=""
+sleep 3
+start_fake
+sleep 8
+log="$(docker logs fcf_it_watch 2>&1)"
+echo "${log}" | grep -q "reconnect in" || fail "Reconnect nicht ausgeloest"
+[ "$(echo "${log}" | grep -c 'session established')" -ge 2 ] || \
+    fail "Session nach Reconnect nicht wiederhergestellt"
+docker kill --signal=INT fcf_it_watch >/dev/null 2>&1 || true
+sleep 1
+ok "Reconnect + neuer Handshake"
 
 echo
-echo "Alle Integrationstests bestanden."
+echo "ALLE SZENARIEN GRUEN"
