@@ -8,7 +8,7 @@
 //   1.  Verbinden (Builder, mTLS + HMAC, connect == Fountain RUNNING)
 //   2.  Geraeteinformationen (ConnectionInfo)
 //   3.  Datenpunkte lesen — typisiert, mehrere auf einmal, dynamisch
-//   4.  ALLE 104 Datenpunkte inkl. Katalog-Metadaten ausgeben
+//   4.  ALLE Datenpunkte (kDatapointCount) inkl. Katalog-Metadaten ausgeben
 //   5.  Cache: cached() liest NIE das Netz
 //   6.  Subscriptions: typisierte Change-Callbacks (RAII-Token)
 //   7.  Polling: ein Scheduler buendelt zyklische Reads

@@ -75,4 +75,15 @@ public:
     virtual void cancel() = 0;
 };
 
+// Fuehrt Arbeit auf dem IO-Thread des Clients aus. Eine alternative
+// Transportimplementierung (Tests, Backend) liefert ihre Callbacks darueber,
+// damit Session und Services nie von einem fremden Thread beruehrt werden.
+using PostFn = std::function<void(std::function<void()>)>;
+
+// Erzeugt pro Verbindungsrunde einen frischen Dialer. Der Client nutzt ohne
+// Factory den WssTransport; mit Factory entfaellt die TLS-Pflicht, weil die
+// Transportsicherheit dann Sache der Factory ist (FakeTransport in test/).
+using DialerFactory =
+    std::function<std::shared_ptr<ITransportDialer>(PostFn post)>;
+
 }  // namespace fountainer::transport

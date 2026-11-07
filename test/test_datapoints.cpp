@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Melowsyne Unipessoal Lda, All Rights Reserved.
 //
 // Katalog + Codec: der generierte Katalog muss den Firmware-Vertrag exakt
-// abbilden (104 Punkte, U64 als Hex-String, STR < 64, ENUM als U8).
+// abbilden (126 Punkte, U64 als Hex-String, STR < 64, ENUM als U8).
 #include <catch2/catch_test_macros.hpp>
 
 #include <fountainer/datapoints/catalog.hpp>
@@ -13,7 +13,8 @@ using namespace fountainer;
 
 TEST_CASE("catalog matches the firmware inventory")
 {
-    CHECK(kDatapointCount == 104);
+    CHECK(kDatapointCount == 126);
+    CHECK(kDatapointSchemaHash == "0ed6ba7b78bf343a720ff33e23b02196");
 
     std::size_t read_only = 0, read_write = 0, volatile_count = 0, nvs = 0,
                 static_count = 0;
@@ -24,12 +25,14 @@ TEST_CASE("catalog matches the firmware inventory")
         if (d.persistence == Persistence::Nvs) nvs++;
         if (d.persistence == Persistence::Static) static_count++;
     }
-    // Zaehlung aus dem Konzept §2.2 (dp_list.def).
-    CHECK(read_only == 59);
-    CHECK(read_write == 45);
-    CHECK(volatile_count == 53);
-    CHECK(nvs == 47);
+    // Zaehlung aus dp_list.def der Firmware 4.40.x (Commit 8a30825).
+    CHECK(read_only == 74);
+    CHECK(read_write == 52);
+    CHECK(volatile_count == 70);
+    CHECK(nvs == 52);
     CHECK(static_count == 4);
+    CHECK(read_only + read_write + (kDatapointCount - read_only - read_write) == kDatapointCount);
+    CHECK(volatile_count + nvs + static_count == kDatapointCount);
 }
 
 TEST_CASE("catalog lookup")

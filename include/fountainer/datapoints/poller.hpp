@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Melowsyne Unipessoal Lda, All Rights Reserved.
 //
-// DatapointPoller (Konzept §13): EIN Scheduler statt 104 Timer.
+// DatapointPoller (Konzept §13): EIN Scheduler statt eines Timers pro Datenpunkt.
 //
 //   - faellige Datenpunkte werden pro Tick gesammelt und zu wenigen
 //     dp_read-Requests gebuendelt (Coalescing),

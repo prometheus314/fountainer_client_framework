@@ -36,6 +36,7 @@
 #include <fountainer/maintenance.hpp>
 #include <fountainer/protocol/ota_policy.hpp>
 #include <fountainer/security.hpp>
+#include <fountainer/transport/text_transport.hpp>
 
 namespace fountainer {
 
@@ -88,6 +89,11 @@ public:
     // Nur fuer Backend-/Sonderfaelle; Default ist NoUpdatePolicy.
     void set_ota_policy(std::shared_ptr<protocol::OtaPolicy> policy);
 
+    // Eigener Transport statt WssTransport (Unit-Tests ohne Netz, Backend
+    // ueber akzeptierten Verbindungen). Mit Factory entfaellt die TLS-
+    // Pflicht in security().validate(); HMAC bleibt Pflicht.
+    void set_transport_factory(transport::DialerFactory factory);
+
     // --- Lebenszyklus ---
     // Bereits Ready ⇒ liefert sofort die aktuelle ConnectionInfo.
     Result<ConnectionInfo> connect();
@@ -129,6 +135,7 @@ public:
     Builder& with_options(ClientOptions options);
     Builder& with_reconnect(ReconnectPolicy policy);
     Builder& with_ota_policy(std::shared_ptr<protocol::OtaPolicy> policy);
+    Builder& with_transport_factory(transport::DialerFactory factory);
 
     // Erst hier werden Dateien geprueft — Konfigurationsfehler kommen als
     // Result, nicht erst beim connect().
@@ -143,6 +150,7 @@ private:
     std::optional<ClientOptions> options_;
     std::optional<ReconnectPolicy> reconnect_;
     std::shared_ptr<protocol::OtaPolicy> ota_;
+    transport::DialerFactory transport_factory_;
 };
 
 }  // namespace fountainer

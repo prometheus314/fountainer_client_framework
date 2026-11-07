@@ -219,14 +219,16 @@ void SecurityConfiguration::set_expected_device_id(std::string device_id)
     expected_device_id_ = std::move(device_id);
 }
 
-Status SecurityConfiguration::validate() const
+Status SecurityConfiguration::validate(bool require_tls) const
 {
-    if (!has_tls_) {
+    if (!has_tls_ && require_tls) {
         return fail(config_error(ErrorCode::MissingCredentials,
                                  "no TLS credentials configured — the local "
                                  "device server requires mutual TLS"));
     }
-    if (auto status = tls_.validate(); !status) return status;
+    if (has_tls_) {
+        if (auto status = tls_.validate(); !status) return status;
+    }
     if (!provider_) {
         return fail(config_error(ErrorCode::MissingCredentials,
                                  "no HMAC credentials configured — the Fountain "

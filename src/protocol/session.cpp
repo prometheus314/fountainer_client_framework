@@ -373,7 +373,7 @@ void ControllerSession::handle_proof(const nlohmann::json& message)
         // darf auch ein anderer Typ sein — verifiziert wurde er bereits.
         enter(SessionState::Running);
         if (callbacks_.on_ready) callbacks_.on_ready(info_);
-        dispatch_running(message);
+        dispatch_running(message, /*already_verified=*/true);
     }
 }
 
@@ -399,13 +399,16 @@ void ControllerSession::answer_ota_check(const nlohmann::json& message)
     send_message("ota_none", nlohmann::json::object(), in_reply_to);
 }
 
-void ControllerSession::dispatch_running(const nlohmann::json& message)
+void ControllerSession::dispatch_running(const nlohmann::json& message,
+                                         bool already_verified)
 {
     const std::string type = message.value("type", std::string{});
 
     // Signierte Inbounds pruefen; ein Fehler verwirft die Nachricht, toetet
     // aber NICHT die Session (Telemetrie darf nicht an einem Frame haengen).
-    if (message.contains("auth")) {
+    // Der Session-Proof wurde schon in handle_proof() verifiziert und hat
+    // den Replay-Zaehler verbraucht — ein zweiter Check waere ein Replay.
+    if (!already_verified && message.contains("auth")) {
         const VerifyResult result = verify(message, auth_, Direction::C2s);
         if (!result.ok) {
             warn("dropping message: " + result.reason, type);

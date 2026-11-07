@@ -107,7 +107,9 @@ public:
 private:
     void handle_hello(const nlohmann::json& message);
     void handle_proof(const nlohmann::json& message);
-    void dispatch_running(const nlohmann::json& message);
+    // already_verified: Signatur und Replay-Zaehler wurden bereits in
+    // handle_proof() geprueft (erster signierter Frame nach dem Handshake).
+    void dispatch_running(const nlohmann::json& message, bool already_verified = false);
     void answer_ota_check(const nlohmann::json& message);
 
     Result<std::string> encode_and_send(const RequestSpec& spec);

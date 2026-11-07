@@ -186,7 +186,7 @@ void DatapointManager::async_read(std::vector<std::string> names,
 
 void DatapointManager::async_read_all(ReadCompletion completion)
 {
-    // Konzept §12: IMMER die vollen 104 Namen — names=[] lieferte lokal nur
+    // Konzept §12: IMMER alle kDatapointCount Namen — names=[] lieferte lokal nur
     // die 53 VOLATILE-Punkte.
     std::vector<std::string> names;
     names.reserve(kDatapointCount);

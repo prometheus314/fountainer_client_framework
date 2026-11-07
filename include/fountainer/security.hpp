@@ -188,7 +188,9 @@ public:
     void unlock() noexcept { locked_ = false; }
     [[nodiscard]] bool locked() const noexcept { return locked_; }
 
-    [[nodiscard]] Status validate() const;
+    // require_tls = false nur fuer Clients mit eigener Transport-Factory
+    // (Tests/Backend) — der lokale Geraeteserver verlangt immer mTLS.
+    [[nodiscard]] Status validate(bool require_tls = true) const;
 
 private:
     TlsCredentials tls_;

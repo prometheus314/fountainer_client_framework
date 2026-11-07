@@ -468,3 +468,27 @@ docker compose run --rm --entrypoint "" client \
   (EXCLUDE_FROM_ALL) siehe `../fountainer_project/samples/cpp_local/`.
 - Live gegen FNT-000003 (192.168.1.50): Reads avg 21 ms, Churn-Zyklus ~3,5 s,
   1/20 Handshake-Timeout unter Web+CAN-Last (bekanntes Latecomer-Verhalten).
+
+## 17. Arbeitspaket 07.11.26, Aufgabe 1: Testabdeckung (2026-11-07)
+
+- NEU `build.sh`: Out-of-tree-Build in `~/.cache/fountainer_build/client_framework`
+  (SHARE = CIFS ohne Exec-Bit, Binaries starten dort nicht) + ctest nach
+  JEDEM Build; `--asan` (zweites Build-Verzeichnis `-asan`), `--hw <cfg>`
+  (mit Sperre gegen die Produktionspumpe 192.168.1.51), `--docker`, `--clean`,
+  `--release`, `--no-tests`. Aufruf immer `bash build.sh` (kein Exec-Bit).
+- Produktionsnaht fuer netzfreie Client-Tests: `transport::DialerFactory`/
+  `PostFn` (text_transport.hpp), `Client::Builder::with_transport_factory()`,
+  `SecurityConfiguration::validate(require_tls)` (ohne TLS nur bei eigenem
+  Transport), `ReconnectOptions::next_delay()` (Backoff-Mathematik testbar).
+- `test/support/fake_transport.hpp`: FakeTransport/FakeDevice/FakeNetwork;
+  10 neue Testdateien (s. README-Tabelle). Zaehlungen in test_datapoints auf
+  126/74/52/70/52/4 + Schema-Hash gehoben; Drift-Test gegen dp_list.def.
+- BUG gefunden+behoben (session.cpp): handle_proof() verbrauchte den
+  Replay-Zaehler und dispatch_running() prueften denselben Frame noch einmal
+  -> jeder verifizierte erste Frame != ota_check wurde als "replay" verworfen.
+  Jetzt `dispatch_running(message, already_verified=true)`.
+- Beobachtungen (kein Code geaendert): kein WO-Datenpunkt und kein I32 im
+  Katalog; msg_ids zaehlen alle Requests, auth.seq nur signierte.
+- Stand: 198 Testfaelle / 3773 Assertionen, ASan/UBSan gruen.
+  Integrationstest `tools/integration_test.sh` auf 126 Datenpunkte angepasst,
+  in dieser Session NICHT ausgefuehrt (Docker-Build).

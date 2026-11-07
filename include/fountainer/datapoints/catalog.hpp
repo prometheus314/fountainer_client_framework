@@ -2,7 +2,7 @@
 //
 // Laufzeitzugriff auf den generierten Datenpunktkatalog (Konzept §12.2).
 // Wichtig fuer read_all(): die Firmware liefert bei names=[] LOKAL nur die
-// 53 VOLATILE-Punkte — deshalb wird immer die vollstaendige Namensliste
+// VOLATILE-Punkte — deshalb wird immer die vollstaendige Namensliste
 // gesendet (local_protocol.c:cb_local_fill_snapshot).
 #pragma once
 
@@ -40,7 +40,7 @@ template <AnyDatapoint DP>
     return kDatapointDescriptors[datapoint.index];
 }
 
-// Alle 104 Wire-Namen in Katalogreihenfolge.
+// Alle kDatapointCount Wire-Namen in Katalogreihenfolge.
 [[nodiscard]] std::vector<std::string_view> all_names();
 
 [[nodiscard]] std::vector<std::string_view> names_with_access(Access access);

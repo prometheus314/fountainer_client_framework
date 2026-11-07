@@ -3,6 +3,7 @@
 // Laufzeitoptionen des Clients (Konzept §8/§21).
 #pragma once
 
+#include <algorithm>
 #include <chrono>
 
 #include <fountainer/protocol/dispatcher.hpp>
@@ -17,6 +18,17 @@ struct ReconnectPolicy {
     // fuellt der Client die Auth-Failure-Strikes des Geraets.
     std::chrono::seconds authentication_delay{300};
     bool jitter = true;
+
+    // Naechster Abstand OHNE Jitter: beim ersten Verlust initial_delay,
+    // danach Verdopplung bis max_delay; Auth-Fehler immer der feste Abstand.
+    // current = 0 heisst "erster Versuch seit dem letzten Ready".
+    [[nodiscard]] std::chrono::seconds next_delay(std::chrono::seconds current,
+                                                  bool authentication_failure) const
+    {
+        if (authentication_failure) return authentication_delay;
+        if (current.count() <= 0) return initial_delay;
+        return std::min(max_delay, current * 2);
+    }
 };
 
 struct ClientOptions {

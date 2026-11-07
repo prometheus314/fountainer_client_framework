@@ -9,7 +9,7 @@
 # Szenarien:
 #   1. Unit-Tests im Container
 #   2. connect() == Fountain RUNNING; info liefert die Geraeteidentitaet
-#   3. read-all (104 explizite Namen)
+#   3. read-all (126 explizite Namen)
 #   4. write + Readback, Remote-Rejection als Ergebnis
 #   5. Log-Pull mit Pagination (gekuerzte Batches)
 #   6. command set_state
@@ -66,8 +66,8 @@ ok "connect() == RUNNING, ConnectionInfo vollstaendig"
 
 echo "== 3. read-all =="
 out="$(cli read-all)" || fail "read-all"
-echo "${out}" | grep -q "^104 datapoints" || fail "read-all: nicht 104 Datenpunkte"
-ok "read-all liefert alle 104 Datenpunkte"
+echo "${out}" | grep -q "^126 datapoints" || fail "read-all: nicht 126 Datenpunkte"
+ok "read-all liefert alle 126 Datenpunkte"
 
 echo "== 4. write =="
 out="$(cli write Fon_Min_Pressure=2.2)" || fail "write"

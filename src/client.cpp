@@ -80,8 +80,9 @@ struct Client::Impl {
     std::thread io_thread;
     std::thread::id io_thread_id;
 
-    std::shared_ptr<transport::WssTransport> transport;   // offene Verbindung
-    std::shared_ptr<transport::WssTransport> dialer;      // laufender Versuch
+    transport::DialerFactory transport_factory;           // leer = WssTransport
+    transport::TransportPtr transport;                    // offene Verbindung
+    std::shared_ptr<transport::ITransportDialer> dialer;  // laufender Versuch
     std::unique_ptr<protocol::ControllerSession> session;
     asio::steady_timer tick_timer;
     asio::steady_timer reconnect_timer;
@@ -232,7 +233,7 @@ struct Client::Impl {
         // Manueller connect() waehrend des Backoffs ersetzt den Timer (R12).
         reconnect_timer.cancel();
 
-        if (auto status = security.validate(); !status) {
+        if (auto status = security.validate(!transport_factory); !status) {
             complete_connect(fail(status.error()));
             return;
         }
@@ -244,23 +245,15 @@ struct Client::Impl {
         // geaendert haben.
         session.reset();
 
-        auto ssl = transport::make_ssl_context(*security.tls());
-        if (!ssl) {
-            complete_connect(fail(ssl.error()));
+        auto opened_dialer = make_dialer();
+        if (!opened_dialer) {
+            complete_connect(fail(opened_dialer.error()));
             return;
         }
 
         ensure_session();
-
-        transport::WssOptions wss_options;
-        wss_options.connect_timeout = options.connect_timeout;
-        wss_options.idle_timeout = options.transport_idle_timeout;
-
         enter_state(ClientState::Resolving, std::nullopt, std::nullopt);
-
-        dialer = transport::WssTransport::create(
-            io.get_executor(), *ssl, endpoint, security.tls()->identity_policy(),
-            wss_options);
+        dialer = std::move(*opened_dialer);
 
         dialer->async_open([this, attempt = dialer](
                                Result<transport::TransportPtr> opened) {
@@ -269,7 +262,7 @@ struct Client::Impl {
                 handle_connection_lost(opened.error());
                 return;
             }
-            transport = attempt;
+            transport = std::move(*opened);
             transport->set_receive_handler(
                 [this](std::string_view frame) { session->on_text(frame); });
             transport->set_close_handler(
@@ -279,6 +272,30 @@ struct Client::Impl {
             session->on_transport_open();
             arm_tick();
         });
+    }
+
+    // Ohne Factory den WSS-Transport bauen; mit Factory kommt der Dialer von
+    // aussen und erhaelt eine post()-Funktion fuer den IO-Thread.
+    Result<std::shared_ptr<transport::ITransportDialer>> make_dialer()
+    {
+        if (transport_factory) {
+            auto custom = transport_factory(
+                [this](std::function<void()> work) { asio::post(io, std::move(work)); });
+            if (!custom) {
+                return fail(internal_error("transport factory returned no dialer"));
+            }
+            return custom;
+        }
+        auto ssl = transport::make_ssl_context(*security.tls());
+        if (!ssl) return fail(ssl.error());
+
+        transport::WssOptions wss_options;
+        wss_options.connect_timeout = options.connect_timeout;
+        wss_options.idle_timeout = options.transport_idle_timeout;
+        return std::static_pointer_cast<transport::ITransportDialer>(
+            transport::WssTransport::create(io.get_executor(), *ssl, endpoint,
+                                            security.tls()->identity_policy(),
+                                            wss_options));
     }
 
     void ensure_session()
@@ -398,17 +415,13 @@ struct Client::Impl {
             return;
         }
 
+        // Auth-Fehler bekommen den festen Abstand (nicht die Auth-Failure-
+        // Strikes des Geraets fuellen) und veraendern den Backoff nicht.
         const bool auth_failure = cause.domain == ErrorDomain::Authentication;
-        std::chrono::seconds delay;
-        if (auth_failure) {
-            // Nicht die Auth-Failure-Strikes des Geraets fuellen.
-            delay = options.reconnect.authentication_delay;
-        } else {
-            current_backoff =
-                current_backoff.count() == 0
-                    ? options.reconnect.initial_delay
-                    : std::min(options.reconnect.max_delay, current_backoff * 2);
-            delay = current_backoff;
+        std::chrono::seconds delay =
+            options.reconnect.next_delay(current_backoff, auth_failure);
+        if (!auth_failure) {
+            current_backoff = delay;
             if (options.reconnect.jitter && delay.count() > 1) {
                 std::uniform_int_distribution<long> dist(0, delay.count() / 4);
                 delay += std::chrono::seconds(dist(rng));
@@ -502,6 +515,11 @@ ClientOptions& Client::options() noexcept { return impl_->options; }
 void Client::set_ota_policy(std::shared_ptr<protocol::OtaPolicy> policy)
 {
     impl_->ota_policy = std::move(policy);
+}
+
+void Client::set_transport_factory(transport::DialerFactory factory)
+{
+    impl_->transport_factory = std::move(factory);
 }
 
 void Client::async_connect(ConnectCompletion completion)
@@ -621,6 +639,13 @@ Client::Builder& Client::Builder::with_ota_policy(
     return *this;
 }
 
+Client::Builder& Client::Builder::with_transport_factory(
+    transport::DialerFactory factory)
+{
+    transport_factory_ = std::move(factory);
+    return *this;
+}
+
 Result<Client> Client::Builder::build()
 {
     Client client{endpoint_};
@@ -628,6 +653,8 @@ Result<Client> Client::Builder::build()
     if (options_) client.options() = *options_;
     client.security().set_expected_device_id(expected_device_);
     if (ota_) client.set_ota_policy(std::move(ota_));
+    const bool custom_transport = static_cast<bool>(transport_factory_);
+    if (custom_transport) client.set_transport_factory(std::move(transport_factory_));
 
     if (tls_) {
         if (auto status = client.security().set_tls(std::move(*tls_)); !status) {
@@ -648,7 +675,7 @@ Result<Client> Client::Builder::build()
     }
 
     // Konfigurationsfehler frueh melden, nicht erst beim connect().
-    if (auto status = client.security().validate(); !status) {
+    if (auto status = client.security().validate(!custom_transport); !status) {
         return fail(status.error());
     }
     return client;

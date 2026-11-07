@@ -86,7 +86,7 @@ TEST_CASE("empty name list is refused")
     CHECK(h.requests.empty());
 }
 
-TEST_CASE("read_all sends all 104 wire names explicitly")
+TEST_CASE("read_all sends all wire names explicitly")
 {
     Harness h;
     h.manager.async_read_all([](auto) {});

@@ -77,7 +77,7 @@ Kernprinzipien (Konzept §6):
   `datapoints/constraints.hpp`) schon vor dem Netzwerk;
   `DatapointRestoreGuard` sichert/restauriert Baselines für Wartung und
   Tests (RAII).
-- **Ein Poll-Scheduler** statt 104 Timer: Coalescing, Prioritäten
+- **Ein Poll-Scheduler** statt eines Timers pro Datenpunkt: Coalescing, Prioritäten
   (Pump-Off überholt Polling), Rate-Budget unter den 5 Frames/s der Firmware,
   Fountain-Keepalive gegen deren 300-s-Idle-Timeout.
 
@@ -110,14 +110,15 @@ Control-Nachrichten (HMAC-SHA256, Anti-Replay).
 | Pfad | Inhalt |
 |---|---|
 | `include/fountainer/` | Public API (`client.hpp`, `result.hpp`, `security.hpp`, …) |
-| `include/fountainer/datapoints/` | `generated.hpp` (104 DPs, **generiert**), Katalog, Codec, Manager, Poller |
+| `include/fountainer/datapoints/` | `generated.hpp` (126 DPs, **generiert**), Katalog, Codec, Manager, Poller |
 | `include/fountainer/protocol/` | Session, Dispatcher, Auth (Golden Vector), Envelope, META-Tabelle |
-| `include/fountainer/transport/` | `ITextTransport`, Beast-WSS-Implementierung |
+| `include/fountainer/transport/` | `ITextTransport`, `DialerFactory` (Transport-Injektion fuer Tests/Backend), Beast-WSS-Implementierung |
 | `apps/fountainer-cli/` | CLI-Werkzeug auf der Public API |
 | `examples/` | `simple_client`, `polling_client`, `config_editor` |
 | `src/Example.cpp` | kommentiertes Lehrbeispiel (`example_class`): die komplette API in einer Klasse, von `connect()` bis `disconnect()` |
 | `tools/` | `generate_datapoints.py`, `client_poll_policy.json`, `fake_device.py`, `integration_test.sh`, `fuzz_maintenance.py` |
-| `test/` | Catch2-Unit-Tests (Dispatcher/Session/Manager/Poller/Logs/Codec …) |
+| `test/` | Catch2-Unit-Tests (s. u.), `support/fake_transport.hpp` (In-Memory-Geraet), `hardware/Test.cpp` |
+| `build.sh` | Out-of-tree-Build + Unit-Tests in einem Schritt (`--asan`, `--hw <cfg>`, `--docker`) |
 
 ### Generierter Datenpunktkatalog
 
@@ -145,7 +146,7 @@ trägt einen Schema-Hash (`kDatapointSchemaHash`) für Mismatch-Erkennung.
   Poller sendet nach 240 s Stille einen Fountain-Keepalive
   (`dp_read System_Uptime`).
 - `dp_read` mit `names=[]` liefert lokal **nur die 53 VOLATILE-Punkte** ⇒
-  `read_all()` sendet immer alle 104 Namen explizit.
+  `read_all()` sendet immer alle Namen explizit (aktuell 126).
 - `U64`-Datenpunkte reisen als **16-stelliger Hex-String**
   (`Device_Serial_Number` = `000001C0C01FA82A`), `STR` < 64 Bytes,
   `BOOL` als echtes JSON-Bool.
@@ -153,7 +154,43 @@ trägt einen Schema-Hash (`kDatapointSchemaHash`) für Mismatch-Erkennung.
   (30-s-Schritte), `restart`, `reboot`; Diagnose `wd_fault`/`link_fault` nur
   über `maintenance().diagnostics()` + `ClientOptions::enable_test_commands`.
 
-## Bauen & Testen (Docker)
+## Bauen & Testen
+
+Jeder Build fuehrt die Unit-Tests aus (Arbeitspaket 07.11.26, Aufgabe 1):
+
+```bash
+bash build.sh                 # Debug-Build + ctest   -> ~/.cache/fountainer_build/client_framework
+bash build.sh --asan          # zusaetzlich ASan/UBSan-Build + Tests
+bash build.sh --release --no-tests
+bash build.sh --hw config/client.esp32-441bf6cef784.json   # + Hardware-Test am Devkit
+FOUNTAINER_BUILD_DIR=/tmp/fb bash build.sh                 # anderes Build-Verzeichnis
+```
+
+Das Build-Verzeichnis liegt bewusst ausserhalb des Quellbaums (der SHARE
+ist ein CIFS-Mount ohne Exec-Bit). Abhaengigkeiten auf dem Host: `cmake`,
+`ninja` (optional), `libboost-system-dev`, `libssl-dev`,
+`nlohmann-json3-dev`, `catch2` (v3).
+
+### Unit-Tests (`test/`)
+
+198 Testfaelle / 3773 Assertions, gruen auch unter ASan/UBSan. Netzfreie
+Tests des **kompletten Clients** laufen ueber `Client::Builder::
+with_transport_factory()` gegen `test/support/fake_transport.hpp`
+(`FakeDevice` spielt die Firmware-Geraeterolle inkl. HMAC-Proof; `FakeNetwork`
+skriptet Verbindungsfehler pro Versuch):
+
+| Datei | Inhalt |
+|---|---|
+| `test_client_reconnect.cpp` | Lifecycle, Zustandsfolge, Backoff 1/2/4 s, Auth-Delay, Disconnect im Backoff, Handshake-Timeout, Request-Timeout, Poller nach Reconnect, unaufgeforderte Reports |
+| `test_session_errors.cpp` | Handshake-Fehlerpfade (Schemes, KIDs, Device-Bindung, Replay), Muell im Handshake vs. Betrieb, Frame-Limit, OTA-Angebot signiert, Event-Parsing, Seq-/msg_id-Zaehler |
+| `test_dispatcher_priority.cpp` | strikte Prioritaet, FIFO je Stufe, Coalescing, Token-Bucket, max_in_flight, Reentranz, Queue-Timeouts |
+| `test_codec_edge.cpp` | exakte Ganzzahlgrenzen, Rundung, NaN/Inf, U64-Hex, Float-Grenzenvergleich, 63-Byte-Strings |
+| `test_constraints.cpp` | jede Cross-Field-Regel mit Grenzwerten, Feldzuordnung, `validate_staged()` gegen Cache |
+| `test_catalog.cpp` | Katalog-Invarianten und **Drift-Test gegen `../fountainer_firmware/.../dp_list.def`** (wird uebersprungen, wenn der Checkout fehlt) |
+| `test_restore_guard.cpp`, `test_security.cpp`, `test_events.cpp`, `test_maintenance.cpp` | RAII-Restore/Move, Credentials/Lock, EventBus-Abmeldung im Callback, Diagnose-Freigabe |
+| `test_controller_session.cpp`, `test_dispatcher.cpp`, `test_manager_poller.cpp`, `test_logs_commands.cpp`, `test_auth.cpp`, `test_canonical.cpp`, `test_envelope.cpp`, `test_datapoints.cpp`, `test_config.cpp`, `test_api_review.cpp` | Basis-Tests der Framework-Umbau-Iterationen (Golden Vector, Envelope, Zaehlungen 126/74/52/70/52/4) |
+
+### Docker
 
 ```bash
 docker compose build
@@ -177,7 +214,7 @@ gekürzte Log-Batches, optional `--push` für spontane Reports/Alerts).
 
 **Hardware-Test** (`test/hardware/Test.cpp`, Target `hardware_test`) — die
 Safe-Matrix aus Konzept §25/§26 gegen ein echtes Gerät, komplett über die
-Public API: Plausibilität aller 104 Datenpunkte, Grenzwerte aller
+Public API: Plausibilität aller Datenpunkte, Grenzwerte aller
 numerischen RW-Punkte (min/max atomar, Druckkette als konsistente Kette),
 Firmware-Negativtests, Staging/Commit, Commands, Log-Pagination,
 Polling/Subscriptions, `DatapointRestoreGuard`-Baseline-Restore:
@@ -195,6 +232,9 @@ Verifikationsstand 2026-08-16 (Iteration 3, s. Umbauplan §5/§6):
 93 Unit-Testfälle / 817 Assertions grün (auch unter ASan/UBSan);
 Fake-Device-Integrationstest 7/7 grün; Hardware-Test am Devkit
 73 PASS / 0 FAIL (inkl. Grenzwerte + Cross-Field-Constraints).
+Stand 2026-11-07 (Arbeitspaket Aufgabe 1): 198 Testfälle / 3773 Assertionen
+grün, ASan/UBSan grün; dabei gefundener Fehler behoben: ein signierter erster
+Frame nach dem Handshake, der kein `ota_check` ist, wurde als Replay verworfen.
 
 ## Zertifikate & Schlüssel
 

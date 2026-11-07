@@ -17,7 +17,30 @@ add_executable(
     test_manager_poller.cpp
     test_logs_commands.cpp
     test_api_review.cpp
+    test_client_reconnect.cpp
+    test_restore_guard.cpp
+    test_security.cpp
+    test_events.cpp
+    test_maintenance.cpp
+    test_constraints.cpp
+    test_codec_edge.cpp
+    test_session_errors.cpp
+    test_dispatcher_priority.cpp
+    test_catalog.cpp
 )
+
+# Drift-Test gegen die Firmware-Quelle, wenn der Checkout daneben liegt
+# (oder FOUNTAINER_DP_LIST_DEF explizit gesetzt ist).
+set(FOUNTAINER_DP_LIST_DEF "" CACHE FILEPATH "dp_list.def der Firmware fuer den Katalog-Drift-Test")
+if(NOT FOUNTAINER_DP_LIST_DEF)
+    set(_dp_list_guess "${CMAKE_SOURCE_DIR}/../fountainer_firmware/src/components/datapoints/dp_list.def")
+    if(EXISTS "${_dp_list_guess}")
+        set(FOUNTAINER_DP_LIST_DEF "${_dp_list_guess}")
+    endif()
+endif()
+if(FOUNTAINER_DP_LIST_DEF)
+    target_compile_definitions(unit_tests PRIVATE FOUNTAINER_DP_LIST_DEF="${FOUNTAINER_DP_LIST_DEF}")
+endif()
 
 target_link_libraries(
     unit_tests
