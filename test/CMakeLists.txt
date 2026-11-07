@@ -33,7 +33,7 @@ add_executable(
 # (oder FOUNTAINER_DP_LIST_DEF explizit gesetzt ist).
 set(FOUNTAINER_DP_LIST_DEF "" CACHE FILEPATH "dp_list.def der Firmware fuer den Katalog-Drift-Test")
 if(NOT FOUNTAINER_DP_LIST_DEF)
-    set(_dp_list_guess "${CMAKE_SOURCE_DIR}/../fountainer_firmware/src/components/datapoints/dp_list.def")
+    set(_dp_list_guess "${CMAKE_CURRENT_SOURCE_DIR}/../../fountainer_firmware/src/components/datapoints/dp_list.def")
     if(EXISTS "${_dp_list_guess}")
         set(FOUNTAINER_DP_LIST_DEF "${_dp_list_guess}")
     endif()
