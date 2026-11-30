@@ -1,4 +1,6 @@
-// Copyright (c) 2026 Melowsyne Unipessoal Lda, All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Melowsyne Unipessoal Lda
+// Author: Sascha G. Eurich <se@melowsyne.com>
 //
 // SecurityConfiguration, TlsCredentials, HmacCredentials und der
 // FixedCredentialProvider: Dateipruefung, Hex-Parsing ohne Schluessel in
@@ -15,8 +17,11 @@ namespace fs = std::filesystem;
 
 namespace {
 
+// Testschluessel (kein Geheimnis) als 64 Hex-Zeichen: Bytes 0x00..0x1f.
 constexpr const char* kHex = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 
+// Temp-Verzeichnis fuer die Dauer eines Tests. file() legt darin eine Datei
+// mit dem Inhalt an und liefert ihren Pfad; der Destruktor raeumt auf.
 struct TempDir {
     fs::path dir = fs::temp_directory_path() / "fountainer_security_test";
     TempDir() { fs::create_directories(dir); }
@@ -31,6 +36,9 @@ struct TempDir {
 
 }  // namespace
 
+// from_hex mit 64 Hex-Zeichen in Klein- und Grossschreibung sowie mit
+// Leerzeichen/Zeilenumbruechen dazwischen: jedes Mal derselbe
+// 32-Byte-Schluessel unter dem angegebenen kid.
 TEST_CASE("HmacCredentials::from_hex accepts 64 hex digits in any case and with whitespace")
 {
     auto plain = HmacCredentials::from_hex("1", kHex);
@@ -51,6 +59,9 @@ TEST_CASE("HmacCredentials::from_hex accepts 64 hex digits in any case and with 
     CHECK(spaced->key().bytes() == plain->key().bytes());
 }
 
+// Zu kurze, ungerade lange, zu lange und nicht-hexadezimale Eingaben sowie
+// ein leerer kid werden abgelehnt (MissingCredentials). Die Fehlermeldung
+// darf das Schluesselmaterial nicht zitieren.
 TEST_CASE("HmacCredentials::from_hex rejects bad input without quoting the key")
 {
     auto short_key = HmacCredentials::from_hex("1", "0011");
@@ -76,6 +87,9 @@ TEST_CASE("HmacCredentials::from_hex rejects bad input without quoting the key")
     CHECK_FALSE(too_long.has_value());
 }
 
+// from_file: eine gueltige Datei liefert die Credentials, eine fehlende
+// ergibt FileNotReadable; bei ungueltigem Inhalt nennt die Meldung den
+// Pfad, aber nicht den Dateiinhalt.
 TEST_CASE("HmacCredentials::from_file reads the file and names it on failure")
 {
     TempDir tmp;
@@ -94,6 +108,10 @@ TEST_CASE("HmacCredentials::from_file reads the file and names it on failure")
     CHECK(bad.error().message.find("nicht hex") == std::string::npos);
 }
 
+// validate() je Modus: mTLS braucht lesbare CA-, Zertifikats- und
+// Key-Datei, server_only nur die CA. Fehlende Angabe -> MissingCredentials,
+// unlesbare Datei -> FileNotReadable; die Meldung nennt das betroffene
+// Feld. Dazu die Getter fuer Modus und Identitaetsrichtlinie.
 TEST_CASE("TlsCredentials::validate checks presence and readability per mode")
 {
     TempDir tmp;
@@ -101,9 +119,11 @@ TEST_CASE("TlsCredentials::validate checks presence and readability per mode")
     const auto crt = tmp.file("c.crt", "x");
     const auto key = tmp.file("c.key", "x");
 
+    // Vollstaendige Angaben sind in beiden Modi gueltig.
     CHECK(TlsCredentials::mutual_tls(ca, crt, key).validate().has_value());
     CHECK(TlsCredentials::server_only(ca).validate().has_value());
 
+    // Fehlende bzw. nicht lesbare Dateien, je Feld einzeln.
     auto no_ca = TlsCredentials::mutual_tls("", crt, key).validate();
     REQUIRE_FALSE(no_ca.has_value());
     CHECK(no_ca.error().code == ErrorCode::MissingCredentials);
@@ -126,6 +146,7 @@ TEST_CASE("TlsCredentials::validate checks presence and readability per mode")
     CHECK(unsafe.validate().has_value());
     CHECK(unsafe.unsafe().disable_peer_verification);
 
+    // Modus und Identitaetsrichtlinie (Default: DNS-Name pruefen).
     CHECK(TlsCredentials::mutual_tls(ca, crt, key).uses_mutual_tls());
     CHECK_FALSE(TlsCredentials::server_only(ca).uses_mutual_tls());
     CHECK(TlsCredentials::server_only(ca).identity_policy() == EndpointIdentityPolicy::VerifyDnsName);
@@ -133,6 +154,9 @@ TEST_CASE("TlsCredentials::validate checks presence and readability per mode")
               .identity_policy() == EndpointIdentityPolicy::VerifyCertificateChainOnly);
 }
 
+// Ein Provider ohne Geraetebindung loest fuer jede Geraete-ID genau den
+// konfigurierten kid auf (sonst UnknownKeyId); mit Bindung wird eine fremde
+// Geraete-ID mit AuthRejected abgelehnt.
 TEST_CASE("FixedCredentialProvider resolves only the configured kid and device")
 {
     HmacKey key{std::vector<std::uint8_t>(32, 0x11)};
@@ -153,6 +177,10 @@ TEST_CASE("FixedCredentialProvider resolves only the configured kid and device")
     CHECK(wrong_device.error().code == ErrorCode::AuthRejected);
 }
 
+// Ablauf ueber eine SecurityConfiguration: validate() meldet erst fehlendes
+// TLS, dann fehlendes HMAC; ein ungueltiges set_tls laesst den alten Stand
+// bestehen. Nach lock() scheitern alle Setter mit InvalidState, ohne etwas
+// zu aendern; nach unlock() sind Aenderungen wieder moeglich.
 TEST_CASE("SecurityConfiguration validates TLS then HMAC and honours the lock")
 {
     TempDir tmp;
@@ -160,6 +188,7 @@ TEST_CASE("SecurityConfiguration validates TLS then HMAC and honours the lock")
     const auto crt = tmp.file("c.crt", "x");
     const auto key = tmp.file("c.key", "x");
 
+    // Leere Konfiguration: zuerst wird das fehlende TLS gemeldet.
     SecurityConfiguration security;
     auto nothing = security.validate();
     REQUIRE_FALSE(nothing.has_value());
@@ -171,6 +200,7 @@ TEST_CASE("SecurityConfiguration validates TLS then HMAC and honours the lock")
     REQUIRE_FALSE(relaxed.has_value());
     CHECK(relaxed.error().message.find("HMAC") != std::string::npos);
 
+    // TLS gesetzt, HMAC fehlt noch.
     CHECK(security.set_tls(TlsCredentials::mutual_tls(ca, crt, key)).has_value());
     auto tls_only = security.validate();
     REQUIRE_FALSE(tls_only.has_value());
@@ -179,6 +209,8 @@ TEST_CASE("SecurityConfiguration validates TLS then HMAC and honours the lock")
     CHECK_FALSE(security.set_tls(TlsCredentials::mutual_tls("", crt, key)).has_value());   // bleibt gueltig
     CHECK(security.tls() != nullptr);
 
+    // HMAC setzen: die Konfiguration ist vollstaendig, der Provider loest
+    // nur kid "3" auf.
     CHECK(security.set_hmac(*HmacCredentials::from_hex("3", kHex)).has_value());
     CHECK(security.kid() == "3");
     CHECK(security.validate().has_value());
@@ -186,6 +218,7 @@ TEST_CASE("SecurityConfiguration validates TLS then HMAC and honours the lock")
     CHECK(security.credentials()->resolve("whatever", "3").has_value());   // ohne Geraetebindung
     CHECK_FALSE(security.credentials()->resolve("whatever", "4").has_value());
 
+    // Ein Null-Provider wird abgelehnt.
     auto null_provider = security.set_credential_provider(nullptr);
     REQUIRE_FALSE(null_provider.has_value());
     CHECK(null_provider.error().code == ErrorCode::MissingCredentials);
@@ -193,6 +226,7 @@ TEST_CASE("SecurityConfiguration validates TLS then HMAC and honours the lock")
     security.set_expected_device_id("esp32-abc");
     CHECK(security.expected_device_id() == "esp32-abc");
 
+    // Gesperrt: TLS-, HMAC- und Provider-Setter scheitern.
     security.lock();
     CHECK(security.locked());
     auto locked_tls = security.set_tls(TlsCredentials::server_only(ca));
@@ -202,11 +236,14 @@ TEST_CASE("SecurityConfiguration validates TLS then HMAC and honours the lock")
     CHECK_FALSE(security.set_credential_provider(std::make_shared<FixedCredentialProvider>("1", HmacKey{})).has_value());
     CHECK(security.kid() == "3");   // nichts hat sich still geaendert
 
+    // Nach dem Entsperren greift set_hmac wieder.
     security.unlock();
     CHECK(security.set_hmac(*HmacCredentials::from_hex("9", kHex)).has_value());
     CHECK(security.kid() == "9");
 }
 
+// Die Key-Datei wird nach erfolgreichem set_tls/validate geloescht: ein
+// erneutes validate() prueft die Dateien wieder und meldet FileNotReadable.
 TEST_CASE("TLS file that vanishes after set_tls is caught by validate")
 {
     TempDir tmp;

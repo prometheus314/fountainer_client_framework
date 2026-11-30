@@ -1,4 +1,9 @@
-// Copyright (c) 2026 Melowsyne Unipessoal Lda, All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Melowsyne Unipessoal Lda
+// Author: Sascha G. Eurich <se@melowsyne.com>
+//
+// Implementierung der Sicherheitskonfiguration (TLS-Dateien, HMAC-Keys,
+// Credential-Provider).
 #include "fountainer/security.hpp"
 
 #include <cctype>
@@ -11,6 +16,10 @@
 namespace fountainer {
 namespace {
 
+// Prueft, dass path gesetzt ist und sich zum Lesen oeffnen laesst (der
+// Inhalt wird nicht gelesen). what benennt die Einstellung in der
+// Fehlermeldung. Leer -> MissingCredentials, nicht oeffenbar ->
+// FileNotReadable.
 Status require_readable(const std::string& path, const char* what)
 {
     if (path.empty()) {
@@ -25,10 +34,15 @@ Status require_readable(const std::string& path, const char* what)
     return ok();
 }
 
+// Wandelt 64 Hex-Zeichen (Gross-/Kleinschreibung egal) in 32 Bytes.
+// Whitespace wird ueberall uebersprungen, damit ein Zeilenende in der
+// Schluesseldatei nicht stoert. Jedes andere Zeichen, eine ungerade
+// Zeichenzahl oder eine andere Laenge als 32 Bytes -> MissingCredentials.
 Result<std::vector<std::uint8_t>> decode_hex_key(std::string_view hex)
 {
     std::vector<std::uint8_t> bytes;
     bytes.reserve(32);
+    // high haelt das obere Halbbyte, bis das untere kommt (-1 = keins offen).
     int high = -1;
     for (const char c : hex) {
         if (std::isspace(static_cast<unsigned char>(c))) continue;
@@ -48,6 +62,7 @@ Result<std::vector<std::uint8_t>> decode_hex_key(std::string_view hex)
             high = -1;
         }
     }
+    // Offenes Halbbyte (ungerade Zeichenzahl) oder falsche Laenge.
     if (high >= 0 || bytes.size() != 32) {
         return fail(config_error(
             ErrorCode::MissingCredentials,
@@ -61,6 +76,8 @@ Result<std::vector<std::uint8_t>> decode_hex_key(std::string_view hex)
 
 // --- TlsCredentials ---------------------------------------------------------
 
+// Fuellt nur die Pfade; geprueft wird erst in validate(). Ein gesetztes
+// Client-Zertifikat ist das Merkmal fuer mTLS (uses_mutual_tls()).
 TlsCredentials TlsCredentials::mutual_tls(std::string ca_file,
                                           std::string client_certificate_file,
                                           std::string client_key_file,
@@ -74,6 +91,8 @@ TlsCredentials TlsCredentials::mutual_tls(std::string ca_file,
     return out;
 }
 
+// Wie mutual_tls(), aber Zertifikat und Key bleiben leer — damit liefert
+// uses_mutual_tls() false und es wird kein Client-Zertifikat geladen.
 TlsCredentials TlsCredentials::server_only(std::string ca_file,
                                            EndpointIdentityPolicy policy)
 {
@@ -83,6 +102,10 @@ TlsCredentials TlsCredentials::server_only(std::string ca_file,
     return out;
 }
 
+// Die CA-Datei ist nur noetig, solange die Peer-Verifikation aktiv ist;
+// Zertifikat und Key nur bei mTLS. Geprueft wird die Lesbarkeit, nicht der
+// Inhalt — den prueft make_ssl_context() beim Laden. Der erste Fehler wird
+// zurueckgegeben.
 Status TlsCredentials::validate() const
 {
     if (!unsafe_.disable_peer_verification) {
@@ -106,6 +129,9 @@ Status TlsCredentials::validate() const
 
 // --- HmacKey / HmacCredentials ---------------------------------------------
 
+// Ueberschreibt die Schluesselbytes vor der Freigabe. OPENSSL_cleanse statt
+// memset, weil der Compiler ein memset auf sterbenden Speicher entfernen
+// darf. Jede Kopie des Schluessels loescht nur ihren eigenen Puffer.
 HmacKey::~HmacKey()
 {
     if (!bytes_.empty()) {
@@ -113,6 +139,8 @@ HmacKey::~HmacKey()
     }
 }
 
+// Liest die ganze Datei und delegiert an from_hex(). Im Fehlerfall wird
+// nur der PFAD an die Meldung gehaengt, nie der Dateiinhalt.
 Result<HmacCredentials> HmacCredentials::from_file(std::string kid,
                                                    const std::string& path)
 {
@@ -132,6 +160,8 @@ Result<HmacCredentials> HmacCredentials::from_file(std::string kid,
     return result;
 }
 
+// Einziger Weg zu gueltigen HmacCredentials (der Konstruktor ist privat):
+// die KID darf nicht leer sein, der Schluessel muss exakt 32 Bytes ergeben.
 Result<HmacCredentials> HmacCredentials::from_hex(std::string kid,
                                                   std::string_view hex)
 {
@@ -146,6 +176,8 @@ Result<HmacCredentials> HmacCredentials::from_hex(std::string kid,
 
 // --- FixedCredentialProvider ------------------------------------------------
 
+// Speichert genau ein Tripel (KID, Schluessel, optionale Geraetebindung);
+// keine Pruefung an dieser Stelle.
 FixedCredentialProvider::FixedCredentialProvider(std::string kid, HmacKey key,
                                                  std::string expected_device_id)
     : kid_(std::move(kid)),
@@ -154,6 +186,10 @@ FixedCredentialProvider::FixedCredentialProvider(std::string kid, HmacKey key,
 {
 }
 
+// Gibt eine Kopie des Schluessels heraus, wenn die vom Geraet genannte KID
+// der konfigurierten entspricht (sonst UnknownKeyId). Die device_id wird
+// nur geprueft, wenn eine Geraetebindung gesetzt ist (sonst AuthRejected).
+// Beide Fehler liegen in der Domain Authentication.
 Result<HmacKey> FixedCredentialProvider::resolve(std::string_view device_id,
                                                  std::string_view kid)
 {
@@ -172,6 +208,9 @@ Result<HmacKey> FixedCredentialProvider::resolve(std::string_view device_id,
 
 // --- SecurityConfiguration --------------------------------------------------
 
+// Uebernimmt die TLS-Daten nur, wenn sie validate() bestehen; bei einem
+// Fehler bleibt die bisherige Konfiguration unveraendert. locked_ ist ein
+// einfaches bool ohne Sperre — der Client setzt es auf seinem IO-Thread.
 Status SecurityConfiguration::set_tls(TlsCredentials credentials)
 {
     if (locked_) {
@@ -184,6 +223,9 @@ Status SecurityConfiguration::set_tls(TlsCredentials credentials)
     return ok();
 }
 
+// Merkt die KID (der Client gibt sie an die Session weiter) und ersetzt
+// den Provider durch einen FixedCredentialProvider mit einer Kopie des
+// Schluessels. Ein zuvor gesetzter eigener Provider geht dabei verloren.
 Status SecurityConfiguration::set_hmac(HmacCredentials credentials)
 {
     if (locked_) {
@@ -199,6 +241,9 @@ Status SecurityConfiguration::set_hmac(HmacCredentials credentials)
     return ok();
 }
 
+// Ersetzt den Provider (auch den aus set_hmac()). kid_ wird hier nicht
+// angefasst: sie behaelt den Wert eines frueheren set_hmac() bzw. bleibt
+// leer.
 Status SecurityConfiguration::set_credential_provider(
     std::shared_ptr<CredentialProvider> provider)
 {
@@ -214,11 +259,17 @@ Status SecurityConfiguration::set_credential_provider(
     return ok();
 }
 
+// Anders als die uebrigen Setter nicht durch locked_ geschuetzt; der Wert
+// wird beim Anlegen der naechsten Session gelesen.
 void SecurityConfiguration::set_expected_device_id(std::string device_id)
 {
     expected_device_id_ = std::move(device_id);
 }
 
+// Gesamtpruefung vor build()/connect(): TLS muss vorhanden sein (ausser
+// require_tls = false), vorhandene TLS-Dateien werden ERNEUT auf Lesbarkeit
+// geprueft (sie koennen seit set_tls() verschwunden sein), und es muss ein
+// Credential-Provider gesetzt sein.
 Status SecurityConfiguration::validate(bool require_tls) const
 {
     if (!has_tls_ && require_tls) {
