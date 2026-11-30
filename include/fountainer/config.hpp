@@ -1,4 +1,6 @@
-// Copyright (c) 2026 Melowsyne Unipessoal Lda, All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Melowsyne Unipessoal Lda
+// Author: Sascha G. Eurich <se@melowsyne.com>
 //
 // Konfiguration des fountainer_client (Konzept §9-§11): JSON-Datei, beim
 // Start vollstaendig validiert — Fehler sollen VOR dem ersten
@@ -14,13 +16,18 @@
 
 namespace fountainer {
 
+// Sektion "device": Adresse des Geraets (path muss mit '/' beginnen, port
+// darf nicht 0 sein). subprotocol steht im JSON als "websocket_subprotocol".
 struct DeviceConfig {
-    std::string host;                 // IP ("192.168.1.101") ODER Domain
+    std::string host;                 // IP ("192.0.2.10") ODER Domain
     std::uint16_t port = 4443;        // lokaler firmware_server (Plan: 4443)
     std::string path = "/ws";
     std::string subprotocol = "fountain";
 };
 
+// Sektion "tls": Pfade zu CA, Client-Zertifikat und -Key (PEM). ca_file muss
+// existieren, wenn verify_peer gesetzt ist; Zertifikat und Key, wenn
+// use_mtls gesetzt ist.
 struct TlsConfig {
     std::string ca_file;
     std::string client_cert_file;
@@ -34,6 +41,9 @@ struct TlsConfig {
     std::string verify_hostname = "auto";
 };
 
+// Sektion "connection": Timeouts und Reconnect-Backoff. JSON-Keys tragen
+// das Suffix _s (connect_timeout_s, reconnect_initial_s, reconnect_max_s,
+// idle_timeout_s); Werte in Sekunden.
 struct ConnectionConfig {
     bool auto_reconnect = true;
     std::chrono::seconds connect_timeout{10};
@@ -44,12 +54,13 @@ struct ConnectionConfig {
     std::chrono::seconds idle_timeout{60};
 };
 
+// Sektion "logging": Level-Filter des Kategorie-Loggers.
 struct LoggingConfig {
     std::string level = "info";       // trace|debug|info|warn|error
 };
 
-// Ein Schritt einer Test-/Kommandosequenz (nach RUNNING abgefeuert). Deckt die
-// volle Web-UI-Oberflaeche ab: dp_read, dp_write, command, log_read, ...
+// Ein Schritt einer Test-/Kommandosequenz (`fountainer-cli ... script`):
+// beliebige Nachrichten wie dp_read, dp_write, command, log_read, ...
 struct FountainStep {
     std::string type;                 // Nachrichtentyp (muss in der META stehen)
     nlohmann::json body;              // beliebiger Request-Body
@@ -57,20 +68,22 @@ struct FountainStep {
     std::chrono::seconds timeout{10};     // Antwort-Timeout (Request-Typen)
 };
 
-// Fountain-v2.2-Protokollschicht (Server-Rolle). Sektion "fountain" in der
-// JSON-Config; fehlt sie, laeuft der Debug-Handler (reine Transportstufe).
+// Fountain-v2.2-Protokollschicht (Controller-Rolle). Sektion "fountain" in
+// der JSON-Config; ohne sie fehlt der HMAC-Schluessel und es kommt keine
+// Session zustande.
 struct FountainConfig {
     bool enabled = false;             // true, wenn die Sektion vorhanden ist
-    std::string device_id;            // erwartete Identitaet ("fnt-000001")
-    std::string serial;               // nur Logging/Abgleich ("00464E54...")
+    std::string device_id;            // erwartete Identitaet ("esp32-XXXXXXXXXXXX")
+    std::string serial;               // nur Logging/Abgleich (16 Hex-Zeichen)
     std::string kid = "1";
     std::string hmac_key_file;        // PFAD zur Key-Datei — NIE der Schluessel
     std::chrono::seconds handshake_timeout{15};
-    bool dp_read_on_ready = true;     // Voll-Snapshot-Smoke nach RUNNING
-    std::vector<FountainStep> sequence;   // leer = nur der dp_read-Smoke
+    std::vector<FountainStep> sequence;   // fuer `fountainer-cli ... script`
     bool loop = false;                    // Sequenz nach Ende neu starten
 };
 
+// Gesamte Konfigurationsdatei; fehlende Sektionen behalten ihre Defaults
+// (und scheitern ggf. in der Validierung, z. B. device.host).
 struct Config {
     DeviceConfig device;
     TlsConfig tls;

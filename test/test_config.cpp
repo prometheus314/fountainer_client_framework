@@ -1,4 +1,6 @@
-// Copyright (c) 2026 Melowsyne Unipessoal Lda, All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Melowsyne Unipessoal Lda
+// Author: Sascha G. Eurich <se@melowsyne.com>
 //
 // Konfigurationstests (Konzept §60): jede Verletzung der Startvalidierung
 // muss beim Laden auffallen, nicht erst beim Verbindungsversuch.
@@ -40,11 +42,14 @@ public:
         fs::remove_all(dir_, ignored);
     }
 
+    // Absoluter Pfad einer Datei im Testverzeichnis (muss nicht existieren).
     std::string path(const std::string& name) const
     {
         return (dir_ / name).string();
     }
 
+    // Schreibt den JSON-Text als client.json (ueberschreibt eine fruehere)
+    // und liefert deren Pfad fuer load_config.
     std::string write_config(const std::string& json)
     {
         const auto file = path("client.json");
@@ -66,26 +71,33 @@ public:
     }
 
 private:
+    // Legt eine Datei mit Dummy-Inhalt an; die Validierung prueft nur die
+    // Existenz, nicht den Inhalt.
     void touch(const std::string& name)
     {
         std::ofstream stream(path(name));
         stream << "dummy\n";
     }
 
+    // Eigenes Temp-Verzeichnis pro Fixture (Objektadresse im Namen).
     fs::path dir_;
 };
 
 }  // namespace
 
+// Minimale Konfiguration (nur Host und tls-Block): laedt ohne Fehler und
+// fuellt alles Uebrige mit den Defaults (Port 4443, Pfad /ws, Subprotokoll
+// fountain, Peer-Pruefung und mTLS an, Hostname-Pruefung auto, Reconnect
+// 1..30 s, Connect-Timeout 10 s, Loglevel info).
 TEST_CASE("valid configuration loads with defaults")
 {
     ConfigFixture fx;
 
     const auto config = load_config(fx.write_config(
-        R"({ "device": { "host": "192.168.1.51" }, )" + fx.tls_block() +
+        R"({ "device": { "host": "192.0.2.10" }, )" + fx.tls_block() +
         "}"));
 
-    CHECK(config.device.host == "192.168.1.51");
+    CHECK(config.device.host == "192.0.2.10");
     CHECK(config.device.port == 4443);
     CHECK(config.device.path == "/ws");
     CHECK(config.device.subprotocol == "fountain");
@@ -102,12 +114,15 @@ TEST_CASE("valid configuration loads with defaults")
     CHECK(config.logging.level == "info");
 }
 
+// Pfad auf eine nicht vorhandene Datei: load_config wirft runtime_error.
 TEST_CASE("missing config file fails")
 {
     CHECK_THROWS_AS(load_config("/nonexistent/client.json"),
                     std::runtime_error);
 }
 
+// Syntaktisch kaputtes JSON: der Parserfehler kommt als runtime_error
+// heraus, nicht als Ausnahme der JSON-Bibliothek.
 TEST_CASE("invalid JSON fails")
 {
     ConfigFixture fx;
@@ -116,6 +131,8 @@ TEST_CASE("invalid JSON fails")
                     std::runtime_error);
 }
 
+// device-Block ohne host (nur Port): ohne Ziel wird die Konfiguration
+// abgelehnt.
 TEST_CASE("missing host fails")
 {
     ConfigFixture fx;
@@ -126,6 +143,8 @@ TEST_CASE("missing host fails")
         std::runtime_error);
 }
 
+// Port 0 liegt im Wertebereich, ist aber kein gueltiges Verbindungsziel
+// und wird von der Validierung abgelehnt.
 TEST_CASE("port 0 fails")
 {
     ConfigFixture fx;
@@ -137,6 +156,36 @@ TEST_CASE("port 0 fails")
         std::runtime_error);
 }
 
+// Ein Port ausserhalb von 0..65535 wird abgelehnt, statt beim Cast auf
+// 16 Bit stillschweigend abgeschnitten zu werden (70000 waere sonst 4464).
+TEST_CASE("port outside the 16-bit range fails")
+{
+    ConfigFixture fx;
+
+    for (const char* port : {"70000", "-1"}) {
+        CHECK_THROWS_AS(
+            load_config(fx.write_config(
+                R"({ "device": { "host": "h", "port": )" + std::string(port) +
+                " }, " + fx.tls_block() + "}")),
+            std::runtime_error);
+    }
+}
+
+// Ein Wert vom falschen JSON-Typ (Port als String) kommt ebenfalls als
+// runtime_error heraus, nicht als Ausnahme der JSON-Bibliothek.
+TEST_CASE("wrongly typed value fails")
+{
+    ConfigFixture fx;
+
+    CHECK_THROWS_AS(
+        load_config(fx.write_config(
+            R"({ "device": { "host": "h", "port": "4443" }, )" + fx.tls_block() +
+            "}")),
+        std::runtime_error);
+}
+
+// WebSocket-Pfad "ws" ohne fuehrenden Schraegstrich: nur absolute Pfade
+// sind erlaubt.
 TEST_CASE("relative websocket path fails")
 {
     ConfigFixture fx;
@@ -148,6 +197,8 @@ TEST_CASE("relative websocket path fails")
         std::runtime_error);
 }
 
+// ca_file zeigt auf eine nicht vorhandene Datei, verify_peer steht auf dem
+// Default (an): die Peer-Pruefung waere nicht moeglich, also Fehler.
 TEST_CASE("missing CA file fails when verify_peer is on")
 {
     ConfigFixture fx;
@@ -164,6 +215,8 @@ TEST_CASE("missing CA file fails when verify_peer is on")
     CHECK_THROWS_AS(load_config(fx.write_config(json)), std::runtime_error);
 }
 
+// tls-Block ohne client_cert_file bei use_mtls im Default (an): mTLS
+// braucht das Client-Zertifikat, also Fehler.
 TEST_CASE("missing client certificate fails when mTLS is on")
 {
     ConfigFixture fx;
@@ -179,6 +232,8 @@ TEST_CASE("missing client certificate fails when mTLS is on")
     CHECK_THROWS_AS(load_config(fx.write_config(json)), std::runtime_error);
 }
 
+// Wie zuvor, aber es fehlt client_key_file: auch der private Schluessel
+// ist bei mTLS Pflicht.
 TEST_CASE("missing client key fails when mTLS is on")
 {
     ConfigFixture fx;
@@ -194,6 +249,8 @@ TEST_CASE("missing client key fails when mTLS is on")
     CHECK_THROWS_AS(load_config(fx.write_config(json)), std::runtime_error);
 }
 
+// use_mtls ausdruecklich false und nur eine CA-Datei: Zertifikat und
+// Schluessel des Clients werden dann nicht verlangt, die Konfiguration laedt.
 TEST_CASE("mTLS off does not require client certificate")
 {
     ConfigFixture fx;
@@ -209,10 +266,14 @@ TEST_CASE("mTLS off does not require client certificate")
     CHECK_NOTHROW(load_config(fx.write_config(json)));
 }
 
+// verify_hostname darf (abwaertskompatibel) ein JSON-Bool sein: true/false
+// werden zu "on"/"off"; der String "auto" bleibt, ein unbekannter String
+// ("maybe") wird abgelehnt.
 TEST_CASE("verify_hostname accepts bool and tri-state strings")
 {
     ConfigFixture fx;
 
+    // Gueltige Konfiguration mit dem rohen JSON-Wert fuer verify_hostname.
     const auto with_verify = [&fx](const std::string& value) {
         return R"({ "device": { "host": "h" }, "tls": {
             "ca_file": ")" + fx.path("ca.crt") + R"(",
@@ -232,6 +293,8 @@ TEST_CASE("verify_hostname accepts bool and tri-state strings")
                     std::runtime_error);
 }
 
+// connect_timeout_s = 0: ein Verbindungsversuch ohne Zeitbudget ist
+// unzulaessig, der Wert muss groesser als 0 sein.
 TEST_CASE("zero timeout fails")
 {
     ConfigFixture fx;
@@ -243,6 +306,8 @@ TEST_CASE("zero timeout fails")
         std::runtime_error);
 }
 
+// Reconnect-Backoff mit Obergrenze (5 s) unter dem Startwert (10 s) ist
+// widerspruechlich und wird abgelehnt.
 TEST_CASE("reconnect_max below reconnect_initial fails")
 {
     ConfigFixture fx;
@@ -255,6 +320,8 @@ TEST_CASE("reconnect_max below reconnect_initial fails")
         std::runtime_error);
 }
 
+// logging.level "loud" gehoert nicht zu trace|debug|info|warn|error und
+// wird abgelehnt.
 TEST_CASE("unknown log level fails")
 {
     ConfigFixture fx;
@@ -266,6 +333,8 @@ TEST_CASE("unknown log level fails")
         std::runtime_error);
 }
 
+// Ohne fountain-Abschnitt ist die Konfiguration gueltig, die
+// Protokollschicht bleibt aber abgeschaltet (fountain.enabled == false).
 TEST_CASE("fountain section absent -> protocol layer disabled")
 {
     ConfigFixture fx;
@@ -276,6 +345,9 @@ TEST_CASE("fountain section absent -> protocol layer disabled")
     CHECK_FALSE(config.fountain.enabled);
 }
 
+// fountain-Abschnitt mit device_id, serial und vorhandener Schluesseldatei:
+// die Protokollschicht ist aktiv, die Angaben werden uebernommen, kid ("1")
+// und Handshake-Timeout (15 s) kommen aus den Defaults.
 TEST_CASE("fountain section is parsed with defaults")
 {
     ConfigFixture fx;
@@ -289,19 +361,21 @@ TEST_CASE("fountain section is parsed with defaults")
     const auto config = load_config(fx.write_config(
         R"({ "device": { "host": "h" }, )" + fx.tls_block() +
         R"(, "fountain": {
-            "device_id": "fnt-000001",
-            "serial": "00464E5400000001",
+            "device_id": "esp32-test01",
+            "serial": "0000000000000F01",
             "hmac_key_file": ")" + fx.path("hmac.key") + R"("
         } })"));
 
     CHECK(config.fountain.enabled);
-    CHECK(config.fountain.device_id == "fnt-000001");
-    CHECK(config.fountain.serial == "00464E5400000001");
+    CHECK(config.fountain.device_id == "esp32-test01");
+    CHECK(config.fountain.serial == "0000000000000F01");
     CHECK(config.fountain.kid == "1");
     CHECK(config.fountain.handshake_timeout == std::chrono::seconds(15));
-    CHECK(config.fountain.dp_read_on_ready);
 }
 
+// Zwei unvollstaendige fountain-Abschnitte: erst mit vorhandener
+// Schluesseldatei, aber ohne device_id; dann mit device_id, aber einem
+// hmac_key_file, das nicht existiert. Beide werden beim Laden abgelehnt.
 TEST_CASE("fountain section without device_id or key file fails")
 {
     ConfigFixture fx;
@@ -317,12 +391,14 @@ TEST_CASE("fountain section without device_id or key file fails")
         load_config(fx.write_config(
             R"({ "device": { "host": "h" }, )" + fx.tls_block() +
             R"(, "fountain": {
-                "device_id": "fnt-000001",
+                "device_id": "esp32-test01",
                 "hmac_key_file": ")" + fx.path("missing.key") + R"("
             } })")),
         std::runtime_error);
 }
 
+// idle_timeout_s: ohne Angabe 60 s; 0 ist erlaubt und schaltet den
+// Keepalive ab; ein negativer Wert wird abgelehnt.
 TEST_CASE("idle_timeout defaults to 60s, 0 disables, negative fails")
 {
     ConfigFixture fx;
@@ -343,6 +419,9 @@ TEST_CASE("idle_timeout defaults to 60s, 0 disables, negative fails")
         std::runtime_error);
 }
 
+// fountain.sequence mit zwei Schritten: der erste ohne delay_ms/timeout_s
+// erhaelt die Defaults (0 ms, 10 s), der zweite behaelt seine Angaben; Typ
+// und Body werden unveraendert uebernommen, ebenso loop = true.
 TEST_CASE("fountain sequence is parsed with per-step defaults")
 {
     ConfigFixture fx;
@@ -355,7 +434,7 @@ TEST_CASE("fountain sequence is parsed with per-step defaults")
     const auto config = load_config(fx.write_config(
         R"({ "device": { "host": "h" }, )" + fx.tls_block() +
         R"(, "fountain": {
-            "device_id": "fnt-000001",
+            "device_id": "esp32-test01",
             "hmac_key_file": ")" + fx.path("hmac.key") + R"(",
             "loop": true,
             "sequence": [
@@ -382,6 +461,8 @@ TEST_CASE("fountain sequence is parsed with per-step defaults")
     CHECK(s1.body.at("dp").at("Fon_Event_Label") == 3);
 }
 
+// Ein Sequenzschritt mit einem Nachrichtentyp, den die Protokolltabelle
+// nicht kennt, faellt schon beim Laden auf, nicht erst beim Senden.
 TEST_CASE("fountain sequence with unknown message type fails")
 {
     ConfigFixture fx;
@@ -395,9 +476,33 @@ TEST_CASE("fountain sequence with unknown message type fails")
         load_config(fx.write_config(
             R"({ "device": { "host": "h" }, )" + fx.tls_block() +
             R"(, "fountain": {
-                "device_id": "fnt-000001",
+                "device_id": "esp32-test01",
                 "hmac_key_file": ")" + fx.path("hmac.key") + R"(",
                 "sequence": [ { "type": "definitely_not_real" } ]
             } })")),
         std::runtime_error);
+}
+
+// Negative Wartezeiten und nicht positive Timeouts in fountain.sequence sind
+// Konfigurationsfehler und fallen beim Laden auf, nicht erst im Skriptlauf.
+TEST_CASE("fountain sequence rejects negative delays and non-positive timeouts")
+{
+    ConfigFixture fx;
+    {
+        std::ofstream key(fx.path("hmac.key"));
+        key << "000102030405060708090a0b0c0d0e0f"
+               "101112131415161718191a1b1c1d1e1f\n";
+    }
+    const auto with_step = [&](const std::string& step) {
+        return fx.write_config(
+            R"({ "device": { "host": "h" }, )" + fx.tls_block() +
+            R"(, "fountain": { "device_id": "esp32-test01", "hmac_key_file": ")" +
+            fx.path("hmac.key") + R"(", "sequence": [ )" + step + R"( ] } })");
+    };
+
+    CHECK_THROWS_AS(load_config(with_step(R"({ "type": "dp_read", "delay_ms": -1 })")),
+                    std::runtime_error);
+    CHECK_THROWS_AS(load_config(with_step(R"({ "type": "dp_read", "timeout_s": 0 })")),
+                    std::runtime_error);
+    CHECK_NOTHROW(load_config(with_step(R"({ "type": "dp_read", "delay_ms": 0, "timeout_s": 1 })")));
 }
