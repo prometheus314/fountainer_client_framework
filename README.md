@@ -1,5 +1,7 @@
 # fountainer_client_framework
 
+[![CI](https://github.com/prometheus314/fountainer_client_framework/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/prometheus314/fountainer_client_framework/actions/workflows/ci.yml)
+
 C++23 library for accessing Fountainer devices (ESP32-S3) through the local
 maintenance port: WSS with mTLS on port 4443, HMAC handshake, type-safe
 datapoints, commands, logs and device events. It comes with the command-line
