@@ -606,3 +606,43 @@ TEST_CASE("WssTransport classifies certificate, TCP and cancellation failures")
         CHECK_FALSE(transport->is_open());
     }
 }
+
+// cancel() zu beliebigen Zeitpunkten des Verbindungsaufbaus (DNS, TCP, TLS,
+// WebSocket-Upgrade oder schon offen): ein bereits eingereihter Handler der
+// naechsten Aufbaustufe darf den Transport danach nicht wieder oeffnen. Die
+// Open-Completion kommt in jedem Fall genau einmal, und nach dem Abbruch
+// ist der Transport zu.
+TEST_CASE("cancel() at any stage of the connect leaves the transport closed")
+{
+    TempDir tmp;
+    TestPki pki(tmp.path, "server");
+    EchoServer server(pki);
+    ClientIo cio;
+
+    for (const auto delay : {0us, 100us, 300us, 600us, 1000us, 1500us, 2500us, 4000us,
+                             6000us, 10000us}) {
+        auto transport = make_transport(
+            cio, TlsCredentials::mutual_tls(pki.cert, pki.cert, pki.key,
+                                            EndpointIdentityPolicy::VerifyCertificateChainOnly),
+            server.port());
+        std::atomic<int> completions{0};
+        std::promise<void> opened;
+        cio.post([&] {
+            transport->async_open([&](Result<TransportPtr>) {
+                if (++completions == 1) opened.set_value();
+            });
+        });
+        std::this_thread::sleep_for(delay);
+        cio.post([&] { transport->cancel(); });
+        REQUIRE(opened.get_future().wait_for(10s) == std::future_status::ready);
+
+        // Alles abarbeiten lassen, was zum Zeitpunkt des Abbruchs noch
+        // eingereiht war.
+        std::this_thread::sleep_for(50ms);
+        std::promise<void> drained;
+        cio.post([&] { drained.set_value(); });
+        REQUIRE(drained.get_future().wait_for(10s) == std::future_status::ready);
+        CHECK(completions == 1);
+        CHECK_FALSE(transport->is_open());
+    }
+}

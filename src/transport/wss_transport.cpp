@@ -251,6 +251,8 @@ void WssTransport::on_resolve(const boost::system::error_code& ec,
 void WssTransport::on_connect(const boost::system::error_code& ec,
                               const asio::ip::tcp::endpoint& endpoint)
 {
+    // cancel()/close() kam, waehrend dieser Handler schon eingereiht war.
+    if (phase_ == Phase::Closed) return;
     if (ec) {
         finish(retryable_error(ErrorDomain::Tcp, ErrorCode::ConnectFailed,
                                "TCP connect failed: " + ec.message()));
@@ -289,6 +291,8 @@ void WssTransport::on_connect(const boost::system::error_code& ec,
 // Upgrade-Request) und startet das Upgrade.
 void WssTransport::on_tls_handshake(const boost::system::error_code& ec)
 {
+    // cancel()/close() kam, waehrend dieser Handler schon eingereiht war.
+    if (phase_ == Phase::Closed) return;
     if (ec) {
         finish(tls_error(ec));
         return;
@@ -334,6 +338,8 @@ void WssTransport::on_tls_handshake(const boost::system::error_code& ec)
 // erst DANACH die Leseschleife, damit kein Frame ohne Handler ankommt.
 void WssTransport::on_ws_handshake(const boost::system::error_code& ec)
 {
+    // cancel()/close() kam, waehrend dieser Handler schon eingereiht war.
+    if (phase_ == Phase::Closed) return;
     if (ec) {
         finish(ws_error(ec));
         return;
@@ -363,6 +369,8 @@ void WssTransport::do_read()
 // weitergelesen, solange die Verbindung offen ist.
 void WssTransport::on_read(const boost::system::error_code& ec, std::size_t bytes)
 {
+    // Nach finish() wird nichts mehr zugestellt (der Close-Handler lief schon).
+    if (phase_ == Phase::Closed) return;
     // Sauberer WebSocket-Close (von der Gegenstelle oder Abschluss des
     // eigenen close()).
     if (ec == websocket::error::closed) {
