@@ -1,4 +1,9 @@
-// Copyright (c) 2026 Melowsyne Unipessoal Lda, All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Melowsyne Unipessoal Lda
+// Author: Sascha G. Eurich <se@melowsyne.com>
+//
+// Implementierung des RequestDispatchers: Queue, Prioritaeten, Rate-Budget,
+// Deadlines.
 #include "fountainer/protocol/dispatcher.hpp"
 
 #include <algorithm>
@@ -8,19 +13,8 @@
 
 namespace fountainer::protocol {
 
-std::string_view to_string(OperationPriority priority) noexcept
-{
-    switch (priority) {
-    case OperationPriority::SafetyControl:      return "safety_control";
-    case OperationPriority::InteractiveControl: return "interactive_control";
-    case OperationPriority::InteractiveRead:    return "interactive_read";
-    case OperationPriority::LogTransfer:        return "log_transfer";
-    case OperationPriority::Polling:            return "polling";
-    case OperationPriority::Background:         return "background";
-    }
-    return "?";
-}
-
+// Der Token-Bucket startet voll (burst), damit die ersten Requests nach dem
+// Start ohne Wartezeit hinausgehen.
 RequestDispatcher::RequestDispatcher(EncodeAndSend send, RateBudget budget,
                                      std::chrono::milliseconds default_timeout)
     : send_(std::move(send)),
@@ -30,11 +24,16 @@ RequestDispatcher::RequestDispatcher(EncodeAndSend send, RateBudget budget,
 {
 }
 
+// Empfaenger fuer nicht-fatale Auffaelligkeiten (verspaetete Antwort,
+// unerwarteter Antworttyp); ohne Handler entfallen diese Meldungen.
 void RequestDispatcher::set_warning_handler(WarningHandler handler)
 {
     warning_ = std::move(handler);
 }
 
+// Liefert ein Ergebnis an alle Handler eines Requests (mehrere nach
+// Coalescing) und leert die Liste — so kann kein Handler zweimal gerufen
+// werden. Leere Handler werden uebersprungen.
 void RequestDispatcher::complete(std::vector<ResponseHandler>& handlers,
                                  const Result<nlohmann::json>& result)
 {
@@ -47,6 +46,8 @@ void RequestDispatcher::complete(std::vector<ResponseHandler>& handlers,
     }
 }
 
+// Request einreihen (oder mit einem wartenden gleichen coalesce_key
+// zusammenlegen) und sofort im Rahmen des Budgets senden.
 void RequestDispatcher::submit(RequestSpec spec, ResponseHandler handler,
                                TimePoint now)
 {
@@ -56,6 +57,7 @@ void RequestDispatcher::submit(RequestSpec spec, ResponseHandler handler,
     // Coalescing: identische, noch nicht gesendete Anfrage anhaengen statt
     // eine zweite zu erzeugen (Konzept §13.7).
     if (!spec.coalesce_key.empty()) {
+        // Wartender Request mit demselben Schluessel?
         const auto it = std::find_if(
             queue_.begin(), queue_.end(), [&](const Waiting& waiting) {
                 return waiting.spec.coalesce_key == spec.coalesce_key;
@@ -70,6 +72,8 @@ void RequestDispatcher::submit(RequestSpec spec, ResponseHandler handler,
         }
     }
 
+    // Neuer Eintrag; die Sequenznummer haelt die FIFO-Reihenfolge innerhalb
+    // einer Prioritaet fest.
     Waiting waiting;
     waiting.deadline = now + timeout;
     waiting.sequence = ++sequence_;
@@ -81,6 +85,9 @@ void RequestDispatcher::submit(RequestSpec spec, ResponseHandler handler,
     tick(now);
 }
 
+// Token-Bucket nachfuellen: pro vergangener Sekunde requests_per_second
+// Tokens, gedeckelt auf burst. Der erste Aufruf setzt nur den Zeitanker;
+// eine nicht fortgeschrittene Uhr aendert nichts.
 void RequestDispatcher::refill(TimePoint now)
 {
     if (!refill_initialised_) {
@@ -95,19 +102,24 @@ void RequestDispatcher::refill(TimePoint now)
                        tokens_ + elapsed * budget_.requests_per_second);
 }
 
-void RequestDispatcher::drain(TimePoint now)
+// Sendet wartende Requests strikt nach Prioritaet (FIFO je Stufe), solange
+// Tokens und max_in_flight es erlauben; reentrant-sicher ueber draining_.
+void RequestDispatcher::drain()
 {
     if (!sending_enabled_ || draining_) return;
 
     // Ein Handler darf im Callback neue Requests absetzen; der aeussere
     // drain() raeumt sie danach ab (kein rekursives Senden).
     draining_ = true;
+    // Setzt draining_ auf jedem Weg aus der Funktion zurueck (auch bei
+    // einer Exception aus send_ oder einem Handler).
     struct Guard {
         bool& flag;
         ~Guard() { flag = false; }
     } guard{draining_};
 
     while (!queue_.empty() && pending_.size() < budget_.max_in_flight) {
+        // Budget erschoepft: der Rest wartet auf den naechsten tick().
         if (tokens_ < 1.0) {
             metrics_.rate_limit_deferrals++;
             return;
@@ -125,6 +137,9 @@ void RequestDispatcher::drain(TimePoint now)
         Waiting waiting = std::move(*next);
         queue_.erase(next);
 
+        // Sendefehler (nicht verbunden, Frame zu gross, ...) gehen sofort
+        // an die Handler; es wird kein Token verbraucht und kein Retry
+        // versucht.
         auto sent = send_(waiting.spec);
         if (!sent) {
             metrics_.send_failures++;
@@ -133,6 +148,7 @@ void RequestDispatcher::drain(TimePoint now)
             continue;
         }
 
+        // Gesendet: unter der gelieferten msg_id als offen vormerken.
         tokens_ -= 1.0;
         metrics_.sent++;
         Pending pending;
@@ -143,21 +159,30 @@ void RequestDispatcher::drain(TimePoint now)
         // Antwortzeit zugesagt bekommen, keine Sendezeit).
         pending.deadline = waiting.deadline;
         pending_.emplace(std::move(*sent), std::move(pending));
-        (void)now;
     }
 }
 
+// Deadlines wartender und offener Requests pruefen (Timeout-Fehler),
+// danach Tokens nachfuellen und weiter senden.
 void RequestDispatcher::tick(TimePoint now)
 {
     refill(now);
 
+    // Abgelaufene Eintraege ZUERST aus beiden Containern nehmen und die
+    // Handler erst danach rufen: ein Timeout-Handler darf neue Requests
+    // absetzen, und submit() ruft tick() rekursiv auf. Liefen die Handler
+    // schon waehrend der Iteration, saehe der verschachtelte tick() den
+    // Eintrag erneut bzw. entwertete die Iteratoren der aeusseren Schleife.
+    struct Expired {
+        std::string type;
+        std::vector<ResponseHandler> handlers;
+    };
+    std::vector<Expired> expired;
+
     // 1) Wartende Requests, deren Budget schon vor dem Senden abgelaufen ist.
     for (auto it = queue_.begin(); it != queue_.end();) {
         if (it->deadline <= now) {
-            metrics_.timeouts++;
-            const Result<nlohmann::json> failure{
-                unexpected_t{timeout_error(it->spec.type)}};
-            complete(it->handlers, failure);
+            expired.push_back({it->spec.type, std::move(it->handlers)});
             it = queue_.erase(it);
         } else {
             ++it;
@@ -167,20 +192,27 @@ void RequestDispatcher::tick(TimePoint now)
     // 2) Offene Requests ohne Antwort.
     for (auto it = pending_.begin(); it != pending_.end();) {
         if (it->second.deadline <= now) {
-            metrics_.timeouts++;
-            auto handlers = std::move(it->second.handlers);
-            const std::string type = it->second.type;
+            expired.push_back(
+                {std::move(it->second.type), std::move(it->second.handlers)});
             it = pending_.erase(it);
-            const Result<nlohmann::json> failure{unexpected_t{timeout_error(type)}};
-            complete(handlers, failure);
         } else {
             ++it;
         }
     }
 
-    drain(now);
+    // 3) Jetzt erst melden; beide Container sind konsistent.
+    metrics_.timeouts += expired.size();
+    for (auto& entry : expired) {
+        const Result<nlohmann::json> failure{
+            unexpected_t{timeout_error(entry.type)}};
+        complete(entry.handlers, failure);
+    }
+
+    drain();
 }
 
+// Korrelation ueber in_reply_to; ein unerlaubter Antworttyp laesst den
+// Request mit UnexpectedResponseType scheitern.
 bool RequestDispatcher::on_message(const nlohmann::json& message)
 {
     const std::string in_reply_to = message.value("in_reply_to", std::string{});
@@ -200,6 +232,8 @@ bool RequestDispatcher::on_message(const nlohmann::json& message)
     const std::string type = message.value("type", std::string{});
     const MessageMeta* request_meta = find_meta(it->second.type);
 
+    // Eintrag entfernen, BEVOR die Handler laufen: sie duerfen neue
+    // Requests absetzen, und eine doppelte Antwort findet nichts mehr.
     auto handlers = std::move(it->second.handlers);
     const std::string request_type = it->second.type;
     pending_.erase(it);
@@ -218,12 +252,18 @@ bool RequestDispatcher::on_message(const nlohmann::json& message)
         return true;
     }
 
+    // Erfolg heisst nur "Antwort passenden Typs empfangen" — auch ein
+    // status "rejected" des Geraets kommt hier als Erfolg an.
     metrics_.completed++;
     const Result<nlohmann::json> success{message};
     complete(handlers, success);
     return true;
 }
 
+// Beendet alle offenen und wartenden Requests mit demselben Fehler
+// (Verbindungsabbruch, Session-Abbruch). Beide Container werden vorher
+// geleert, damit Handler gefahrlos neue Requests einreihen koennen; diese
+// sind vom Fehler nicht mehr betroffen.
 void RequestDispatcher::fail_all(const Error& error)
 {
     auto pending = std::exchange(pending_, {});
@@ -241,6 +281,8 @@ void RequestDispatcher::fail_all(const Error& error)
     }
 }
 
+// Momentaufnahme der Zaehler; in_flight und queued werden beim Abruf aus
+// den aktuellen Containergroessen ergaenzt.
 DispatcherMetrics RequestDispatcher::metrics() const
 {
     DispatcherMetrics out = metrics_;

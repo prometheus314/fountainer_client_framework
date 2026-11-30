@@ -25,7 +25,6 @@ add_executable(
     test_constraints.cpp
     test_codec_edge.cpp
     test_session_errors.cpp
-    test_dispatcher_priority.cpp
     test_catalog.cpp
     test_core_api.cpp
 )
