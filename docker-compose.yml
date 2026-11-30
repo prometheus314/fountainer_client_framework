@@ -47,11 +47,11 @@ services:
   # Dann z. B.:  docker compose up client_reader
   # Alle teilen das fcf_build-Volume -> "runonly" baut NICHT (keine Races).
   # "script" spielt fountain.sequence der jeweiligen Config ab.
-  client_reader:
+  client_reader: &fnt_campaign_client
     image: fountainer_client
     container_name: fnt_client_reader
     working_dir: /app
-    volumes: &fnt_client_volumes
+    volumes:
       - .:/app
       - fcf_build:/app/build
       - ../DO_NOT_COMMIT/CA:/certs:ro
@@ -65,43 +65,22 @@ services:
     profiles: ["campaign"]
 
   client_writer:
-    image: fountainer_client
+    <<: *fnt_campaign_client
     container_name: fnt_client_writer
-    working_dir: /app
-    volumes: *fnt_client_volumes
     environment:
       CLIENT_CONFIG: /app/config/fnt-000001.writer.json
-    entrypoint: ["bash", "docker/entrypoint.sh"]
-    command: ["runonly", "script"]
-    stop_signal: SIGINT
-    stop_grace_period: 15s
-    profiles: ["campaign"]
 
   client_logger:
-    image: fountainer_client
+    <<: *fnt_campaign_client
     container_name: fnt_client_logger
-    working_dir: /app
-    volumes: *fnt_client_volumes
     environment:
       CLIENT_CONFIG: /app/config/fnt-000001.logger.json
-    entrypoint: ["bash", "docker/entrypoint.sh"]
-    command: ["runonly", "script"]
-    stop_signal: SIGINT
-    stop_grace_period: 15s
-    profiles: ["campaign"]
 
   client_commander:
-    image: fountainer_client
+    <<: *fnt_campaign_client
     container_name: fnt_client_commander
-    working_dir: /app
-    volumes: *fnt_client_volumes
     environment:
       CLIENT_CONFIG: /app/config/fnt-000001.commander.json
-    entrypoint: ["bash", "docker/entrypoint.sh"]
-    command: ["runonly", "script"]
-    stop_signal: SIGINT
-    stop_grace_period: 15s
-    profiles: ["campaign"]
 
 volumes:
   fcf_build:
