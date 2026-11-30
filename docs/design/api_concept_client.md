@@ -1,8 +1,7 @@
 # API Concept — C++ Client für Fountain / ESP32-S3
 
-**Dateiname:** `api_conept_client.md`  
 **Stand:** 2026-08-16  
-**Bewertete Artefakte:** `src.tar.gz` (C++-Client) und `fountainer.tar.gz` (ESP32-S3-Firmware)  
+**Grundlage:** C++-Client vor dem Umbau zur Bibliothek und ESP32-S3-Firmware  
 **Ziel:** Eine langlebige, ergonomische C++-API für lokale Wartungs-/Client-Anwendungen, die denselben Fountain-Protokollkern später auch in Server-/Backend-Anwendungen wiederverwenden kann.
 
 ---
@@ -142,11 +141,11 @@ auto subscription = client.datapoints().subscribe(
 
 ---
 
-## 2. Quellenlage und Grenzen der Analyse
+## 2. Quellenlage
 
-### 2.1 C++-Archiv `src.tar.gz`
+### 2.1 C++-Client (Stand vor dem Umbau)
 
-Das Archiv enthält Implementierungsdateien unter `src/`, insbesondere:
+Betrachtet wurden die Implementierungsdateien unter `src/`, insbesondere:
 
 - `application.cpp`
 - `config.cpp`
@@ -158,11 +157,11 @@ Das Archiv enthält Implementierungsdateien unter `src/`, insbesondere:
 - `protocol/envelope.cpp`
 - `security/tls_context.cpp`
 
-Im gelieferten Archiv fehlen die zugehörigen öffentlichen Header und Build-Dateien. Einige Konstanten, etwa `kMaxRxFrameSize`, `kMaxTxFrameSize` und `kMaxTxQueue`, werden deshalb verwendet, ihre konkreten Werte sind aus diesem Archiv aber nicht ableitbar. Die Bewertung der heutigen API erfolgt daher anhand der sichtbaren Implementierung.
+Die Bewertung der damaligen API erfolgt anhand dieser Implementierung.
 
-### 2.2 Firmware `fountainer.tar.gz`
+### 2.2 Firmware
 
-Die Firmware enthält dagegen die Protokoll- und Datenpunktdefinitionen vollständig genug für eine belastbare Schnittstellenanalyse:
+Die Firmware enthält die Protokoll- und Datenpunktdefinitionen vollständig genug für eine belastbare Schnittstellenanalyse:
 
 - `components/datapoints/dp_list.def`
 - `components/datapoints/datapoints.{h,c}`
