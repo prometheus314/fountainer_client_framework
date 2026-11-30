@@ -2,29 +2,29 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Melowsyne Unipessoal Lda
 # Author: Sascha G. Eurich <se@melowsyne.com>
-"""fuzz_maintenance.py — adversariale Testkampagne gegen den LOKALEN Fountain-
-Server eines Devkits (Port 4443). Baut auf fountain_proto (DeviceSession) auf,
-also der Fountain-SERVER-Rolle, genau wie local_maintenance_client.py.
+"""fuzz_maintenance.py — adversarial test campaign against the LOCAL Fountain
+server of a devkit (port 4443). Builds on fountain_proto (DeviceSession), i.e.
+the Fountain SERVER role, exactly like local_maintenance_client.py.
 
-HARTE SICHERHEITSSPERRE: laeuft NUR gegen device_id 'esp32-441bf6cef784' und NIE gegen
-192.168.1.51 (Produktionspumpe). Bei Verstoss sofortiger Abbruch.
+HARD SAFETY LOCK: runs ONLY against device_id 'esp32-441bf6cef784' and NEVER against
+192.168.1.51 (production pump). Immediate abort on violation.
 
-Phasen (Subkommandos):
-  values    P1  dp_write-Wertfuzzing (out-of-range/typ/zu lang/NaN/Inf)
-  commands  P2  command-Fuzzing (unbekannt, fehlende/falsche Felder)
-  protocol  P3  kaputte Frames, Uebergroesse, falsche MAC/kid/Replay
-  parallel  P4  gleichzeitige Requests auf EINER Session (asyncio.gather)
-  sessions  P5  zwei parallele Sessions schreiben ueberlappend (Konkurrenz)
-  websim    P6  Web-UI-Anfragemuster (Config-Snapshot + Log-Poller + Write)
-  flood     P7  Rate-Limit-Flut (viele Requests schnell)
-  all           P1..P7 nacheinander
+Phases (subcommands):
+  values    P1  dp_write value fuzzing (out-of-range/type/too long/NaN/Inf)
+  commands  P2  command fuzzing (unknown, missing/wrong fields)
+  protocol  P3  broken frames, oversize, wrong MAC/kid/replay
+  parallel  P4  concurrent requests on ONE session (asyncio.gather)
+  sessions  P5  two parallel sessions write overlapping values (concurrency)
+  websim    P6  web UI request pattern (config snapshot + log poller + write)
+  flood     P7  rate-limit flood (many requests quickly)
+  all           P1..P7 one after another
 
-Hinweis: Der lokale Server hat nur 2 gleichzeitige Slots. Nach dichter
-Wechsellast klingen gerade geschlossene TLS-Sockets kurz nach; die
-Mehrsession-Phase (P5) braucht BEIDE Slots gleichzeitig. Fuer einen sauberen
-'all'-Durchlauf das Geraet vorher frisch resetten; einzelne Phasen laufen
-jederzeit. Kein Slot-Leak (jeder Close gibt den Slot frei) — reine
-TLS-Teardown-Latenz gegen das 2-Slot-Limit.
+Note: the local server has only 2 concurrent slots. After dense alternating
+load, TLS sockets that were just closed linger briefly; the multi-session
+phase (P5) needs BOTH slots at the same time. For a clean 'all' run, freshly
+reset the device beforehand; individual phases run at any time. No slot leak
+(every close frees the slot) — pure TLS teardown latency against the 2-slot
+limit.
 """
 import argparse
 import asyncio
@@ -36,7 +36,7 @@ from pathlib import Path
 import websockets
 
 ROOT = Path(__file__).resolve().parent
-# fountain_proto liegt im Server-Repo (Nachbarordner) — nur als Bibliothek.
+# fountain_proto lives in the server repo (sibling folder) — used only as a library.
 SERVER = ROOT.parent.parent / "fountainer_server"
 sys.path.insert(0, str(SERVER))
 from fountain_proto import auth                         # noqa: E402
@@ -44,16 +44,16 @@ from fountain_proto.devices import DeviceRegistry       # noqa: E402
 from fountain_proto.envelope import build_message       # noqa: E402
 from fountain_proto.session import DeviceSession        # noqa: E402
 
-# Testbed-PKI (CA und Client-Zertifikat des Service-Tools).
+# Testbed PKI (CA and client certificate of the service tool).
 CA = SERVER.parent / "DO_NOT_COMMIT" / "CA"
-# Sicherheitssperre: diese Hosts werden nie angesprochen, und nur diese
-# device_id ist als Ziel zugelassen (Pruefung in main()).
+# Safety lock: these hosts are never contacted, and only this device_id is
+# permitted as a target (checked in main()).
 FORBIDDEN_HOSTS = {"192.168.1.51"}
 ALLOWED_DEVICE = "esp32-441bf6cef784"
 
-# RW-Datenpunkte: Typ + (min, max, constraint-sicherer Gueltigwert). Der
-# Gueltigwert respektiert die Cross-Field-Constraints des Geraets (Min<Max
-# etc.), nachdem die Baseline unten geseedet wurde. Autoritativ ist das Geraet.
+# RW datapoints: type + (min, max, constraint-safe valid value). The valid
+# value respects the device's cross-field constraints (Min<Max etc.) once
+# the baseline below has been seeded. The device is authoritative.
 RW_NUM = {
     "Fon_Min_Pressure":   ("f32", 0.0, 10.0, 1.5),
     "Fon_Max_Pressure":   ("f32", 0.0, 10.0, 7.0),
@@ -61,12 +61,12 @@ RW_NUM = {
     "Fon_Max_On_Time":    ("u16", 10, 65535, 240),
     "Fon_Report_Interval":("u16", 1, 3600, 60),
     "Fon_Sensor_Offset":  ("i16", -5000, 5000, 0),
-    "Fon_Event_Label":    ("u8", 0, 7, 3),        # VOLATILE, kein NVS
+    "Fon_Event_Label":    ("u8", 0, 7, 3),        # VOLATILE, no NVS
     "Fon_Fault_Ack":      ("u8", 0, 1, 0),        # VOLATILE
 }
 
-# Konsistente Startbasis (haelt alle Cross-Field-Constraints ein), damit die
-# Einzelfeld-"Gueltig"-Schreibvorgaenge nicht an Nachbar-Constraints scheitern.
+# Consistent starting base (satisfies all cross-field constraints) so that
+# the single-field "valid" writes do not fail on neighbouring constraints.
 BASELINE = {
     "Fon_Alert_Low_Pressure": 0.2, "Fon_Min_Pressure": 1.0,
     "Fon_Max_Pressure": 8.0, "Fon_Alert_High_Pressure": 9.5,
@@ -75,12 +75,12 @@ BASELINE = {
 RW_STR = ["Network_SSID"]      # STR RW (DP_STR_MAX = 64)
 RW_BOOL = ["Fon_Pressure_Manual"]
 
-# Zaehler aller Einzelpruefungen der Kampagne (bestimmen den Exit-Code).
+# Counters of all individual checks of the campaign (determine the exit code).
 PASS, FAIL = 0, 0
 
 
-# Wertet eine Einzelpruefung aus: Ergebniszeile ausgeben und PASS bzw. FAIL
-# hochzaehlen. Bricht die Kampagne bei einem Fehlschlag nicht ab.
+# Evaluates one check: prints the result line and increments PASS or FAIL.
+# Does not abort the campaign on a failure.
 def check(cond, label):
     global PASS, FAIL
     if cond:
@@ -89,15 +89,15 @@ def check(cond, label):
         FAIL += 1; print(f"  FAIL {label}")
 
 
-# Der lokale Server hat einen Token-Bucket (Kapazitaet 20, Refill 5/s). Fuer
-# Validierungstests (die eine Antwort brauchen) unter dieser Rate bleiben:
-# ~4/s + timeout-robust. (Die absichtliche Flut macht P7.)
+# The local server has a token bucket (capacity 20, refill 5/s). For
+# validation tests (which need a response) stay below this rate:
+# ~4/s + timeout-robust. (The deliberate flood is P7.)
 PACE = 0.25
 
 
-# Getakteter dp_write: wartet PACE, damit das Rate-Limit des Geraets nicht
-# greift. Ein Timeout wird nicht geworfen, sondern als Pseudo-Ergebnis
-# {"status": "timeout"} geliefert — die Pruefung schlaegt dann fehl.
+# Paced dp_write: waits PACE so that the device's rate limit does not kick
+# in. A timeout is not raised but returned as the pseudo result
+# {"status": "timeout"} — the check then fails.
 async def dpw(s, dp):
     await asyncio.sleep(PACE)
     try:
@@ -106,8 +106,8 @@ async def dpw(s, dp):
         return {"status": "timeout"}
 
 
-# Getaktetes command mit beliebigen Zusatzfeldern (kw); Timeout wie bei
-# dpw() als {"status": "timeout"}.
+# Paced command with arbitrary extra fields (kw); timeout as in dpw()
+# returned as {"status": "timeout"}.
 async def cmd(s, name, **kw):
     await asyncio.sleep(PACE)
     try:
@@ -116,8 +116,8 @@ async def cmd(s, name, **kw):
         return {"status": "timeout"}
 
 
-# Getakteter dp_read; bei Timeout kommt ein leeres {"dp": {}} zurueck,
-# sodass Aufrufer ohne Sonderfall auf ["dp"] zugreifen koennen.
+# Paced dp_read; on timeout an empty {"dp": {}} comes back so that callers
+# can access ["dp"] without a special case.
 async def dpr(s, names):
     await asyncio.sleep(PACE)
     try:
@@ -126,9 +126,9 @@ async def dpr(s, names):
         return {"dp": {}}
 
 
-# TLS-Clientkontext fuer mTLS: prueft das Geraetezertifikat gegen die
-# Testbed-CA und weist sich mit dem Zertifikat service-tool-01 aus. Die
-# Hostnamenpruefung ist aus, weil das Geraet per IP angesprochen wird.
+# TLS client context for mTLS: verifies the device certificate against the
+# testbed CA and identifies itself with the certificate service-tool-01.
+# Hostname verification is off because the device is addressed by IP.
 def tls_context():
     c = ssl.create_default_context(ssl.Purpose.SERVER_AUTH,
                                    cafile=str(CA / "root" / "certs" / "ca.crt.pem"))
@@ -138,9 +138,9 @@ def tls_context():
     return c
 
 
-# Empfangsschleife einer Verbindung: reicht jeden JSON-Frame an die
-# DeviceSession weiter (Antwortkorrelation). Nicht parsbare Frames werden
-# uebergangen; die Schleife endet still, wenn die Verbindung schliesst.
+# Receive loop of a connection: passes every JSON frame on to the
+# DeviceSession (response correlation). Unparsable frames are skipped; the
+# loop ends silently when the connection closes.
 async def recv_loop(ws, sess):
     try:
         async for raw in ws:
@@ -153,20 +153,20 @@ async def recv_loop(ws, sess):
 
 
 class Conn:
-    """Eine verbundene, per Handshake etablierte Fountain-Session."""
-    # Merkt nur die Zieldaten; verbunden wird erst in __aenter__.
+    """A connected Fountain session established via handshake."""
+    # Only stores the target data; connecting happens in __aenter__.
     def __init__(self, host, port, device):
         self.host, self.port, self.device = host, port, device
         self.ws = self.sess = self.task = None
 
-    # Baut WSS + mTLS auf, fuehrt den Fountain-Handshake in der Server-Rolle
-    # durch und startet die Empfangsschleife. Bis zu 5 Versuche mit je 3 s
-    # Pause; danach RuntimeError mit dem letzten Fehler.
+    # Sets up WSS + mTLS, performs the Fountain handshake in the server role
+    # and starts the receive loop. Up to 5 attempts with a 3 s pause each;
+    # then RuntimeError with the last error.
     async def __aenter__(self):
         uri = f"wss://{self.host}:{self.port}/ws"
-        # Der lokale Server hat nur 2 Slots; nach dichter Wechsellast koennen
-        # gerade geschlossene TLS-Sockets kurz nachhaengen. Wie ein echter
-        # Client mit Auto-Reconnect: ein paar Versuche mit Backoff.
+        # The local server has only 2 slots; after dense alternating load,
+        # TLS sockets that were just closed can linger briefly. Like a real
+        # client with auto-reconnect: a few attempts with backoff.
         last = None
         for attempt in range(5):
             try:
@@ -175,7 +175,7 @@ class Conn:
                     max_size=65536, open_timeout=15)
                 self.sess = DeviceSession(self.ws, self.device)
                 if not await self.sess.handshake():
-                    raise RuntimeError("Fountain-Handshake fehlgeschlagen")
+                    raise RuntimeError("Fountain handshake failed")
                 self.task = asyncio.create_task(recv_loop(self.ws, self.sess))
                 return self
             except Exception as e:  # noqa: BLE001
@@ -187,21 +187,21 @@ class Conn:
                         pass
                     self.ws = None
                 await asyncio.sleep(3)
-        raise RuntimeError(f"Verbindung nach Retries fehlgeschlagen: {last}")
+        raise RuntimeError(f"connection failed after retries: {last}")
 
-    # Empfangsschleife abbrechen und den WebSocket schliessen, damit das
-    # Geraet den Slot wieder freigibt. Exceptions aus dem with-Block werden
-    # nicht unterdrueckt.
+    # Cancel the receive loop and close the WebSocket so that the device
+    # frees the slot again. Exceptions from the with block are not
+    # suppressed.
     async def __aexit__(self, *exc):
         if self.task:
             self.task.cancel()
         if self.ws:
             await self.ws.close()
 
-    # Rohe (selbst signierte) s2c-Control-Nachricht senden — fuer P3-Tamper.
-    # Umgeht die DeviceSession: der Aufrufer bestimmt seq selbst (Replay),
-    # und tamper darf die fertig signierte Nachricht vor dem Senden
-    # verfaelschen. Auf eine Antwort wird nicht gewartet.
+    # Send a raw (self-signed) s2c control message — for P3 tampering.
+    # Bypasses the DeviceSession: the caller chooses seq itself (replay),
+    # and tamper may falsify the fully signed message before sending.
+    # No response is awaited.
     async def send_signed_raw(self, name, body, *, seq, tamper=None):
         s = self.sess
         msg = build_message(name, body, msg_id=f"raw-{seq}")
@@ -214,45 +214,44 @@ class Conn:
 
 
 # ---------------------------------------------------------------------------
-# P1 — dp_write-Wertfuzzing
+# P1 — dp_write value fuzzing
 # ---------------------------------------------------------------------------
-# Testet die Wertvalidierung von dp_write auf einer Session. Erwartet:
-# gueltige Werte -> "applied"; Werte ueber Max / unter Min, falscher JSON-
-# Typ, "inf" als String, zu langer String, unbekannter oder Read-only-
-# Datenpunkt -> "rejected"; ein integraler Float (10.0) fuer einen
-# Ganzzahl-Datenpunkt -> "applied". Zum Schluss die Atomaritaet: ein Batch
-# mit einem gueltigen und einem ungueltigen Wert wird komplett verworfen,
-# der gueltige Datenpunkt behaelt nachweislich (Read davor/danach) seinen
-# alten Wert.
+# Tests the value validation of dp_write on one session. Expected: valid
+# values -> "applied"; values above max / below min, wrong JSON type,
+# "inf" as a string, overlong string, unknown or read-only datapoint ->
+# "rejected"; an integral float (10.0) for an integer datapoint ->
+# "applied". Finally atomicity: a batch with one valid and one invalid
+# value is discarded completely; the valid datapoint verifiably (read
+# before/after) keeps its old value.
 async def phase_values(conn):
-    print("P1 dp_write-Wertfuzzing:")
+    print("P1 dp_write value fuzzing:")
     s = conn.sess
-    # Konsistente Baseline seeden (ein atomarer Batch).
+    # Seed a consistent baseline (one atomic batch).
     rb = await dpw(s, BASELINE)
-    check(rb.get("status") == "applied", "Baseline (konsistente Constraints) -> applied")
+    check(rb.get("status") == "applied", "baseline (consistent constraints) -> applied")
     for name, (typ, lo, hi, valid) in RW_NUM.items():
         r = await dpw(s, {name: valid})
         check(r.get("status") == "applied", f"{name}={valid} -> applied")
-        # ueber max
+        # above max
         r = await dpw(s, {name: hi + 1})
         check(r.get("status") == "rejected", f"{name}={hi+1} (>max) -> rejected")
-        # unter min (nur wo aussagekraeftig)
+        # below min (only where meaningful)
         if lo != 0 or typ == "i16":
             r = await dpw(s, {name: lo - 1})
             check(r.get("status") == "rejected", f"{name}={lo-1} (<min) -> rejected")
-        # falscher Typ (String fuer Zahl)
+        # wrong type (string for a number)
         r = await dpw(s, {name: "not-a-number"})
         check(r.get("status") == "rejected", f"{name}='str' -> rejected (type)")
-    # Inf als String -> type_mismatch
+    # Inf as a string -> type_mismatch
     r = await dpw(s, {"Fon_Sensor_Scale": "inf"})
     check(r.get("status") == "rejected", "Fon_Sensor_Scale='inf' -> rejected")
-    # integraler Float 10.0 (DeviceSession castet auf int) -> applied
+    # integral float 10.0 (DeviceSession casts to int) -> applied
     r = await dpw(s, {"Fon_Report_Interval": 10.0})
     check(r.get("status") == "applied", "Fon_Report_Interval=10.0 -> applied")
-    # zu langer String
+    # overlong string
     for name in RW_STR:
         r = await dpw(s, {name: "x" * 200})
-        check(r.get("status") == "rejected", f"{name}=200 Zeichen -> rejected (too_long)")
+        check(r.get("status") == "rejected", f"{name}=200 characters -> rejected (too_long)")
         r = await dpw(s, {name: "TestNet"})
         check(r.get("status") == "applied", f"{name}='TestNet' -> applied")
     # Bool
@@ -261,91 +260,89 @@ async def phase_values(conn):
         check(r.get("status") == "applied", f"{name}=true -> applied")
         r = await dpw(s, {name: 5})
         check(r.get("status") == "rejected", f"{name}=5 -> rejected (type)")
-    # unbekannter Datenpunkt
+    # unknown datapoint
     r = await dpw(s, {"Does_Not_Exist": 1})
-    check(r.get("status") == "rejected", "unbekannter DP -> rejected")
+    check(r.get("status") == "rejected", "unknown DP -> rejected")
     # read-only
     r = await dpw(s, {"Fon_Current_State": 2})
-    check(r.get("status") == "rejected", "RO-DP schreiben -> rejected")
-    # gemischter Batch (gueltig+ungueltig) -> alles verworfen
+    check(r.get("status") == "rejected", "write RO DP -> rejected")
+    # mixed batch (valid+invalid) -> everything discarded
     before = (await dpr(s, ["Fon_Report_Interval"]))["dp"].get("Fon_Report_Interval")
     r = await dpw(s, {"Fon_Report_Interval": 55, "Fon_Max_On_Time": 1})
     after = (await dpr(s, ["Fon_Report_Interval"]))["dp"].get("Fon_Report_Interval")
     check(r.get("status") == "rejected" and before == after,
-          "gemischter Batch -> rejected, atomar (nichts committet)")
+          "mixed batch -> rejected, atomic (nothing committed)")
 
 
 # ---------------------------------------------------------------------------
-# P2 — command-Fuzzing
+# P2 — command fuzzing
 # ---------------------------------------------------------------------------
-# Testet die Validierung von command auf einer Session. Erwartet:
-# set_state mit gueltigem Ziel -> "applied"; unbekannter Zielzustand,
-# fehlendes target_state und unbekanntes Kommando -> "rejected". Fuer
-# turn_on_duration (normaler und absurd grosser Wert) genuegt eine
-# definierte Antwort (applied oder rejected, kein Timeout); eine Ablehnung
-# des normalen Werts darf nicht unknown_command lauten. Zum Schluss wird
-# wieder set_state Auto gesendet (sicherer Endzustand, ungeprueft).
+# Tests the validation of command on one session. Expected: set_state with
+# a valid target -> "applied"; unknown target state, missing target_state
+# and unknown command -> "rejected". For turn_on_duration (normal and
+# absurdly large value) a defined response suffices (applied or rejected,
+# no timeout); a rejection of the normal value must not be
+# unknown_command. Finally set_state Auto is sent again (safe final state,
+# unchecked).
 async def phase_commands(conn):
-    print("P2 command-Fuzzing:")
+    print("P2 command fuzzing:")
     s = conn.sess
     r = await cmd(s, "set_state", target_state="Auto")
     check(r.get("status") == "applied", "set_state Auto -> applied")
     r = await cmd(s, "set_state", target_state="Nonsense")
     check(r.get("status") == "rejected", "set_state Nonsense -> rejected")
-    r = await cmd(s, "set_state")  # ohne target_state
-    check(r.get("status") == "rejected", "set_state ohne target -> rejected")
+    r = await cmd(s, "set_state")  # without target_state
+    check(r.get("status") == "rejected", "set_state without target -> rejected")
     r = await cmd(s, "voellig_unbekannt")
-    check(r.get("status") == "rejected", "unbekanntes Kommando -> rejected")
-    # turn_on_duration: bei gelatchtem Pumpen-Fault verweigert die Pumpenlogik
-    # das manuelle Einschalten (Sicherheit) -> rejected/not_permitted. Ohne
-    # Fault -> applied. Beides ist eine definierte, korrekte Antwort.
+    check(r.get("status") == "rejected", "unknown command -> rejected")
+    # turn_on_duration: with a latched pump fault the pump logic refuses
+    # manual switch-on (safety) -> rejected/not_permitted. Without a fault
+    # -> applied. Both are a defined, correct response.
     r = await cmd(s, "turn_on_duration", duration_steps=4)
     check(r.get("status") in ("applied", "rejected"),
-          f"turn_on_duration 4 -> definierte Antwort ({r.get('status')}"
+          f"turn_on_duration 4 -> defined response ({r.get('status')}"
           f"/{r.get('error','')})")
     if r.get("status") == "rejected":
         check(r.get("error") != "unknown_command",
-              "bekanntes Kommando NICHT als unknown_command gemeldet")
+              "known command NOT reported as unknown_command")
     r = await cmd(s, "turn_on_duration", duration_steps=10**9)
     check(r.get("status") in ("applied", "rejected"),
-          "turn_on_duration riesig -> definierte Antwort")
-    # sicherer Endzustand
+          "turn_on_duration huge -> defined response")
+    # safe final state
     await cmd(s, "set_state", target_state="Auto")
 
 
 # ---------------------------------------------------------------------------
-# P3 — Protokoll-/Transport-Fuzzing (jeweils frische Session, Geraet muss
-#      stabil bleiben)
+# P3 — protocol/transport fuzzing (fresh session each time, the device must
+#      remain stable)
 # ---------------------------------------------------------------------------
-# Testet die Robustheit gegen kaputte Frames, je Fall auf einer frischen
-# Session: (a) vier Nicht-JSON-Frames — erwartet wird, dass das Geraet die
-# Session nach 3 Strikes schliesst; (b) ein Frame > 4096 Bytes — erwartet
-# wird ein Close wegen des Frame-Limits; (c) Control-Frames mit falscher
-# MAC, falschem kid und wiederholtem seq — erwartet wird, dass sie
-# verworfen werden und die Session weiter auf dp_read antwortet;
-# (d) ein Binaerframe — erwartet wird, dass er ignoriert wird.
-# (a) und (b) schlagen fehl, wenn das Geraet die Session nicht innerhalb
-# von 5 s schliesst.
+# Tests robustness against broken frames, each case on a fresh session:
+# (a) four non-JSON frames — the device is expected to close the session
+# after 3 strikes; (b) a frame > 4096 bytes — a close because of the frame
+# limit is expected; (c) control frames with a wrong MAC, wrong kid and a
+# repeated seq — they are expected to be discarded while the session keeps
+# answering dp_read; (d) a binary frame — it is expected to be ignored.
+# (a) and (b) fail if the device does not close the session within 5 s.
 async def phase_protocol(host, port, device):
-    print("P3 Protokoll-/Transport-Fuzzing:")
+    print("P3 protocol/transport fuzzing:")
 
-    # (a) kaputtes JSON: 3 Strikes -> Close. Danach Geraet noch erreichbar.
+    # (a) broken JSON: 3 strikes -> close. Device still reachable afterwards.
     async with Conn(host, port, device) as c:
         closed = False
         try:
             for _ in range(4):
-                await c.ws.send("das ist kein json {{{")
+                await c.ws.send("this is not json {{{")
                 await asyncio.sleep(0.2)
-            # Nach 3 Strikes schliesst das Geraet die Session.
+            # After 3 strikes the device closes the session.
             await asyncio.wait_for(c.ws.wait_closed(), timeout=5)
             closed = True
         except websockets.ConnectionClosed:
-            closed = True   # schon waehrend des Sendens geschlossen
+            closed = True   # already closed while sending
         except asyncio.TimeoutError:
-            closed = False  # Geraet hat die Session offen gelassen
-        check(closed, "kaputtes JSON -> Session geschlossen (kein Crash)")
+            closed = False  # device left the session open
+        check(closed, "broken JSON -> session closed (no crash)")
 
-    # (b) Uebergroesse > 4096 -> Frame-Limit -> Close.
+    # (b) oversize > 4096 -> frame limit -> close.
     async with Conn(host, port, device) as c:
         closed = False
         try:
@@ -357,48 +354,47 @@ async def phase_protocol(host, port, device):
             closed = True
         except asyncio.TimeoutError:
             closed = False
-        check(closed, "Uebergroesse >4096 -> Close (kein Crash)")
+        check(closed, "oversize >4096 -> close (no crash)")
 
-    # (c) falsche MAC / kid / Replay auf einer gueltigen Session.
+    # (c) wrong MAC / kid / replay on a valid session.
     async with Conn(host, port, device) as c:
-        # gueltig seq=1
+        # valid seq=1
         await c.send_signed_raw("dp_write", {"dp": {"Fon_Event_Label": 2}}, seq=1)
-        # falsche MAC seq=2
+        # wrong MAC seq=2
         await c.send_signed_raw("dp_write", {"dp": {"Fon_Event_Label": 3}}, seq=2,
                                 tamper=lambda m: m["auth"].update(mac="AAAA" + m["auth"]["mac"][4:]))
-        # falscher kid seq=3
+        # wrong kid seq=3
         await c.send_signed_raw("dp_write", {"dp": {"Fon_Event_Label": 4}}, seq=3,
                                 tamper=lambda m: m["auth"].update(kid="99"))
-        # Replay: seq=1 erneut
+        # replay: seq=1 again
         await c.send_signed_raw("dp_write", {"dp": {"Fon_Event_Label": 5}}, seq=1)
         await asyncio.sleep(0.5)
-        # Session muss noch leben + auf gueltigen Request antworten.
+        # Session must still be alive + answer a valid request.
         r = await c.sess.dp_read([])
         check(isinstance(r.get("dp"), dict) and len(r["dp"]) > 0,
-              "nach MAC/kid/Replay-Muell: Session stabil, dp_read ok")
+              "after MAC/kid/replay garbage: session stable, dp_read ok")
 
-    # (d) Binaerframe -> ignoriert.
+    # (d) binary frame -> ignored.
     async with Conn(host, port, device) as c:
         try:
             await c.ws.send(b"\x00\x01\x02\x03")
             await asyncio.sleep(0.3)
             r = await c.sess.dp_read([])
-            check(len(r.get("dp", {})) > 0, "Binaerframe ignoriert, Session ok")
+            check(len(r.get("dp", {})) > 0, "binary frame ignored, session ok")
         except Exception:
-            check(False, "Binaerframe: Session unerwartet tot")
+            check(False, "binary frame: session unexpectedly dead")
 
 
 # ---------------------------------------------------------------------------
-# P4 — gleichzeitige Requests auf EINER Session
+# P4 — concurrent requests on ONE session
 # ---------------------------------------------------------------------------
-# Testet die Antwortkorrelation bei fuenf gleichzeitig abgesetzten
-# Requests (dp_read, 2x dp_write, command, log_read) auf einer Session.
-# Erwartet: jeder Request bekommt seine eigene Antwort, keiner endet mit
-# einer Exception (Timeout, falsche Zuordnung); Statusfelder sind nur
-# "applied" oder "rejected" (sonst AssertionError, der die Kampagne
-# abbricht).
+# Tests the response correlation for five requests issued concurrently
+# (dp_read, 2x dp_write, command, log_read) on one session. Expected:
+# every request gets its own response, none ends with an exception
+# (timeout, wrong assignment); status fields are only "applied" or
+# "rejected" (otherwise AssertionError, which aborts the campaign).
 async def phase_parallel(conn):
-    print("P4 Parallel-Requests (eine Session):")
+    print("P4 parallel requests (one session):")
     s = conn.sess
     results = await asyncio.gather(
         s.dp_read([]),
@@ -409,35 +405,35 @@ async def phase_parallel(conn):
         return_exceptions=True,
     )
     ok = all(not isinstance(r, Exception) for r in results)
-    check(ok, "5 gleichzeitige Requests korrekt korreliert (keine Exceptions)")
+    check(ok, "5 concurrent requests correctly correlated (no exceptions)")
     statuses_ok = all(r.get("status") in (None, "applied", "rejected")
                       for r in results if isinstance(r, dict))
-    check(statuses_ok, "alle Antworten tragen einen gueltigen Status")
+    check(statuses_ok, "all responses carry a valid status")
 
 
 # ---------------------------------------------------------------------------
-# P5 — zwei parallele Sessions, ueberlappende Constrained-Writes
+# P5 — two parallel sessions, overlapping constrained writes
 # ---------------------------------------------------------------------------
-# Testet die Cross-Field-Validierung unter Konkurrenz: zwei gleichzeitige
-# Sessions schreiben je 24-mal widerspruechliche Werte, A auf
-# Fon_Min_Pressure, B auf Fon_Max_Pressure. Erwartet: das Geraet lehnt
-# jeden Write ab, der Min >= Max ergaebe, sodass in fuenf anschliessenden
-# Reads stets Min < Max gilt, und beide Sessions bleiben benutzbar. Wie
-# viele Writes angenommen werden, ist nicht festgelegt (nur Ausgabe).
+# Tests cross-field validation under concurrency: two simultaneous sessions
+# each write contradictory values 24 times, A to Fon_Min_Pressure, B to
+# Fon_Max_Pressure. Expected: the device rejects every write that would
+# result in Min >= Max, so that Min < Max always holds in five subsequent
+# reads, and both sessions remain usable. How many writes are accepted is
+# not specified (output only).
 async def phase_sessions(host, port, device):
-    print("P5 Konkurrenz zweier Sessions (Cross-Field-Constraint):")
+    print("P5 concurrency of two sessions (cross-field constraint):")
     async with Conn(host, port, device) as a, Conn(host, port, device) as b:
-        # Startbasis: Min<Max mit Luft.
+        # Starting base: Min<Max with headroom.
         await a.sess.dp_write({"Fon_Alert_Low_Pressure": 0.2,
                                "Fon_Min_Pressure": 1.0, "Fon_Max_Pressure": 8.0,
                                "Fon_Alert_High_Pressure": 9.5})
 
         applied = {"a": 0, "b": 0}
 
-        # Schreibt die Werte nacheinander auf einen Datenpunkt und zaehlt
-        # unter tag die angenommenen Writes; Fehler werden uebergangen.
+        # Writes the values one after another to one datapoint and counts
+        # the accepted writes under tag; errors are skipped.
         async def hammer(tag, conn, key, values):
-            # Getaktet unter das Rate-Limit (5/s pro Session).
+            # Paced below the rate limit (5/s per session).
             for v in values:
                 await asyncio.sleep(0.2)
                 try:
@@ -447,17 +443,17 @@ async def phase_sessions(host, port, device):
                 except Exception:
                     pass
 
-        # Ueberlappende, teils widerspruechliche Werte auf Min/Max: einige
-        # koennen nur bestehen, wenn der jeweils andere gerade "passt" — genau
-        # das Muster, das ohne den TOCTOU-Fix Min>=Max erzeugt haette.
+        # Overlapping, partly contradictory values on Min/Max: some can only
+        # pass if the other one happens to "fit" at that moment — exactly
+        # the pattern that would have produced Min>=Max without the TOCTOU fix.
         mins = [1.0, 4.5, 2.0, 5.5, 3.0, 6.5, 2.5, 5.0] * 3
         maxs = [7.0, 2.5, 6.0, 3.5, 5.0, 2.2, 6.5, 3.0] * 3
         await asyncio.gather(
             hammer("a", a, "Fon_Min_Pressure", mins),
             hammer("b", b, "Fon_Max_Pressure", maxs),
         )
-        print(f"  (applied: A={applied['a']}, B={applied['b']} von je {len(mins)})")
-        # Endzustand konsistent pruefen (mehrere Snapshots).
+        print(f"  (applied: A={applied['a']}, B={applied['b']} of {len(mins)} each)")
+        # Check the final state for consistency (several snapshots).
         worst_ok = True
         for _ in range(5):
             dp = (await a.sess.dp_read(["Fon_Min_Pressure",
@@ -465,17 +461,17 @@ async def phase_sessions(host, port, device):
             if not (dp["Fon_Min_Pressure"] < dp["Fon_Max_Pressure"]):
                 worst_ok = False
             await asyncio.sleep(0.2)
-        check(worst_ok, "Endzustand IMMER konsistent: Min < Max (keine Race)")
-        # Beide Sessions noch am Leben.
+        check(worst_ok, "final state ALWAYS consistent: Min < Max (no race)")
+        # Both sessions still alive.
         r = await b.sess.dp_read([])
-        check(len(r.get("dp", {})) > 0, "zweite Session nach Konkurrenz noch ok")
+        check(len(r.get("dp", {})) > 0, "second session still ok after concurrency")
 
 
 # ---------------------------------------------------------------------------
-# P6 — Web-UI-Anfragemuster
+# P6 — web UI request pattern
 # ---------------------------------------------------------------------------
-# Datenpunkte, die die Web-UI beim Oeffnen der Konfigurationsseite in
-# einem benannten dp_read abfragt.
+# Datapoints that the web UI queries in one named dp_read when the
+# configuration page is opened.
 CONFIG_SNAPSHOT_NAMES = [
     "Network_DHCP", "Network_IP_Address", "Network_Subnetmask",
     "Network_Gateway", "Network_Server", "Network_Server_Port", "Network_SSID",
@@ -484,17 +480,17 @@ CONFIG_SNAPSHOT_NAMES = [
 ]
 
 
-# Spielt das Anfragemuster der Web-UI auf einer Session nach: benannter
-# Config-Snapshot, drei Runden Log-Polling ueber next_seq und mittendrin
-# ein Benutzerklick (set_state Auto, dp_write). Erwartet: der Snapshot
-# liefert ein dp-Objekt, das Log-Polling laeuft ohne Fehler durch, command
-# und dp_write werden "applied".
+# Replays the web UI's request pattern on one session: named config
+# snapshot, three rounds of log polling via next_seq and, in the middle, a
+# user click (set_state Auto, dp_write). Expected: the snapshot returns a dp
+# object, the log polling runs through without errors, command and dp_write
+# are "applied".
 async def phase_websim(conn):
-    print("P6 Webserver-Anfragesimulation:")
+    print("P6 web server request simulation:")
     s = conn.sess
     snap = await s.dp_read(CONFIG_SNAPSHOT_NAMES)
-    check(isinstance(snap.get("dp"), dict), "Config-Snapshot (benannte dp_read) ok")
-    # Log-Poller (ein paar Runden)
+    check(isinstance(snap.get("dp"), dict), "config snapshot (named dp_read) ok")
+    # Log poller (a few rounds)
     last = 0
     got = 0
     for _ in range(3):
@@ -503,23 +499,23 @@ async def phase_websim(conn):
         got += len(recs)
         last = lb.get("next_seq", last)
         await asyncio.sleep(0.5)
-    check(isinstance(last, int), f"Log-Poller ok ({got} Records)")
-    # Klick mittendrin: set_state + dp_write
+    check(isinstance(last, int), f"log poller ok ({got} records)")
+    # Click in the middle: set_state + dp_write
     r = await s.command("set_state", target_state="Auto")
-    check(r.get("status") == "applied", "UI-Klick set_state Auto -> applied")
+    check(r.get("status") == "applied", "UI click set_state Auto -> applied")
     r = await s.dp_write({"Fon_Report_Interval": 15})
     check(r.get("status") == "applied", "UI dp_write -> applied + readback"
           if r.get("readback") else "UI dp_write -> applied")
 
 
 # ---------------------------------------------------------------------------
-# P7 — Flood / Rate-Limit
+# P7 — flood / rate limit
 # ---------------------------------------------------------------------------
-# Testet das Rate-Limit: 200 unsignierte dp_read ohne Pause auf einer
-# Session, die Antworten werden nicht ausgewertet. Erwartet: das Geraet
-# uebersteht die Flut (ob es die Session dabei schliesst, ist egal und
-# wird nur protokolliert) und nimmt danach eine neue Session an, die auf
-# dp_read antwortet. Nur diese zweite Pruefung kann fehlschlagen.
+# Tests the rate limit: 200 unsigned dp_read without a pause on one
+# session; the responses are not evaluated. Expected: the device survives
+# the flood (whether it closes the session in the process does not matter
+# and is only logged) and afterwards accepts a new session that answers
+# dp_read. Only this second check can fail.
 async def phase_flood(host, port, device):
     print("P7 Flood / Rate-Limit:")
     async with Conn(host, port, device) as c:
@@ -531,19 +527,19 @@ async def phase_flood(host, port, device):
             await asyncio.sleep(1.0)
         except websockets.ConnectionClosed:
             closed = True
-        check(True, f"200 Requests Flut verkraftet (closed={closed}, kein Crash)")
-    # Geraet danach noch erreichbar?
+        check(True, f"flood of 200 requests survived (closed={closed}, no crash)")
+    # Device still reachable afterwards?
     await asyncio.sleep(1.0)
     async with Conn(host, port, device) as c:
         r = await c.sess.dp_read([])
-        check(len(r.get("dp", {})) > 0, "Geraet nach Flood weiter erreichbar")
+        check(len(r.get("dp", {})) > 0, "device still reachable after flood")
 
 
 # ---------------------------------------------------------------------------
-# Einstieg: Argumente pruefen, Sicherheitssperre durchsetzen (gesperrter
-# Host oder fremde device_id -> sofortiger Abbruch), Geraetedaten aus der
-# Registry laden und die gewaehlte(n) Phase(n) ausfuehren. Rueckgabe 1,
-# sobald mindestens eine Pruefung fehlgeschlagen ist, sonst 0.
+# Entry point: check arguments, enforce the safety lock (blocked host or
+# foreign device_id -> immediate abort), load the device data from the
+# registry and run the selected phase(s). Returns 1 as soon as at least
+# one check has failed, otherwise 0.
 async def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("phase", choices=["values", "commands", "protocol",
@@ -555,28 +551,28 @@ async def main():
     ap.add_argument("--registry", default=str(SERVER / "devices.json"))
     args = ap.parse_args()
 
-    # HARTE SICHERHEITSSPERRE
+    # HARD SAFETY LOCK
     if args.host in FORBIDDEN_HOSTS:
-        sys.exit(f"ABBRUCH: Host {args.host} ist gesperrt (Produktionspumpe).")
+        sys.exit(f"ABORT: host {args.host} is blocked (production pump).")
     if args.device != ALLOWED_DEVICE:
-        sys.exit(f"ABBRUCH: nur {ALLOWED_DEVICE} erlaubt (nicht {args.device}).")
+        sys.exit(f"ABORT: only {ALLOWED_DEVICE} allowed (not {args.device}).")
 
     device = DeviceRegistry.from_json(args.registry).get(args.device)
     if device is None:
-        sys.exit(f"FEHLER: {args.device} nicht in {args.registry}")
+        sys.exit(f"ERROR: {args.device} not in {args.registry}")
 
     print(f"# fuzz_maintenance {args.phase} -> {args.device} @ "
           f"wss://{args.host}:{args.port}/ws\n")
 
-    # single: Phasen, die eine fertige Session bekommen; multi: Phasen,
-    # die ihre Verbindungen selbst auf- und abbauen.
+    # single: phases that are handed a ready session; multi: phases that
+    # set up and tear down their connections themselves.
     single = {"values": phase_values, "commands": phase_commands,
               "parallel": phase_parallel, "websim": phase_websim}
     multi = {"protocol": phase_protocol, "sessions": phase_sessions,
              "flood": phase_flood}
 
-    # Fuehrt eine Phase aus und oeffnet fuer single-Phasen vorher genau
-    # eine Session, die danach wieder geschlossen wird.
+    # Runs one phase and, for single phases, opens exactly one session
+    # beforehand, which is closed again afterwards.
     async def run_phase(name):
         if name in single:
             async with Conn(args.host, args.port, device) as c:
@@ -588,10 +584,10 @@ async def main():
               "websim", "flood"] if args.phase == "all" else [args.phase])
     for i, name in enumerate(order):
         if i > 0:
-            # Der lokale Server hat nur 2 Slots; nach dem Schliessen einer
-            # Session braucht das Geraet einen Moment, den Slot freizugeben,
-            # sonst kollidiert die naechste Phase (v. a. P5 mit 2 Slots) mit
-            # dem Slot-Limit. Die Mehrsession-Phase bekommt mehr Luft.
+            # The local server has only 2 slots; after a session is closed
+            # the device needs a moment to free the slot, otherwise the next
+            # phase (especially P5 with 2 slots) collides with the slot
+            # limit. The multi-session phase gets more headroom.
             await asyncio.sleep(10 if name == "sessions" else 4)
         await run_phase(name)
         print()

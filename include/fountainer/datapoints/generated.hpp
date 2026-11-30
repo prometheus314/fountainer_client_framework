@@ -2,11 +2,11 @@
 // Copyright (c) 2026 Melowsyne Unipessoal Lda
 // Author: Sascha G. Eurich <se@melowsyne.com>
 //
-// Generierter Datenpunktkatalog (IDs, Deskriptortabelle, typisierte dp::-Konstanten).
-// GENERIERT — NICHT VON HAND AENDERN.
-// Quelle:  dp_list.def
-// Overlay: tools/client_poll_policy.json (Client-Poll-Policy)
-// Neu erzeugen: python3 tools/generate_datapoints.py --dp-list <pfad>
+// Generated datapoint catalog (IDs, descriptor table, typed dp:: constants).
+// GENERATED — DO NOT EDIT BY HAND.
+// Source:  dp_list.def
+// Overlay: tools/client_poll_policy.json (client poll policy)
+// Regenerate: python3 tools/generate_datapoints.py --dp-list <path>
 #pragma once
 
 #include <array>
@@ -19,17 +19,17 @@
 
 namespace fountainer {
 
-// Aendert sich, sobald ein Datenpunkt hinzukommt, verschwindet oder
-// seinen Typ/Zugriff/Wertebereich aendert (UI-Annotationen zaehlen nicht).
+// Changes as soon as a datapoint is added, removed or changes its
+// type/access/value range (UI annotations do not count).
 inline constexpr std::string_view kDatapointSchemaHash = "3075359ad7dc71da02c5ee0964448364";
 inline constexpr std::size_t kDatapointCount = 141;
 
 inline constexpr double kDatapointUnbounded =
     std::numeric_limits<double>::quiet_NaN();
 
-// Stabile Reihenfolge == Reihenfolge in dp_list.def == Index in der
-// Deskriptortabelle. NICHT als persistenter Schluessel verwenden —
-// dafuer ist der Wire-Name da.
+// Stable order == order in dp_list.def == index in the descriptor
+// table. Do NOT use as a persistent key — that is what the wire name
+// is for.
 enum class DatapointId : std::uint16_t {
     Device_Serial_Number = 0,
     Device_HW_Version = 1,
@@ -467,7 +467,7 @@ Datapoint<T, A, P>::descriptor() const noexcept
     return kDatapointDescriptors[index];
 }
 
-// Typisierte Konstanten — die Default-API (Konzept §10.1).
+// Typed constants — the default API (concept §10.1).
 //   client.datapoints().read(dp::Fon_Current_Pressure)  -> Result<float>
 namespace dp {
 

@@ -3,19 +3,19 @@
 # Copyright (c) 2026 Melowsyne Unipessoal Lda
 # Author: Sascha G. Eurich <se@melowsyne.com>
 #
-# Erzeugt include/fountainer/datapoints/generated.hpp aus der EINEN Quelle
-# der Wahrheit der Firmware (components/datapoints/dp_list.def) plus dem
-# CLIENT-seitigen Poll-Policy-Overlay (tools/client_poll_policy.json).
+# Generates include/fountainer/datapoints/generated.hpp from the firmware's
+# ONE source of truth (components/datapoints/dp_list.def) plus the
+# CLIENT-side poll policy overlay (tools/client_poll_policy.json).
 #
-# Warum ein Overlay?  Die Poll-Klasse ist eine Desktop-/Backend-Entscheidung
-# und keine Firmware-Semantik (Konzept §13.3) — dp_list.def bleibt sauber.
+# Why an overlay?  The poll class is a desktop/backend decision and not
+# firmware semantics (concept §13.3) — dp_list.def stays clean.
 #
-# Aufruf:
+# Usage:
 #   python3 tools/generate_datapoints.py \
 #       --dp-list ../fountainer_firmware/src/components/datapoints/dp_list.def
 #
-# Das Ergebnis wird EINGECHECKT: der Build braucht keinen Zugriff auf den
-# Firmware-Baum. test_datapoint_catalog.cpp prueft den Schema-Hash.
+# The result is CHECKED IN: the build needs no access to the firmware
+# tree. test_datapoint_catalog.cpp checks the schema hash.
 from __future__ import annotations
 
 import argparse
@@ -26,8 +26,8 @@ import re
 import sys
 from pathlib import Path
 
-# Eine DP(...)-Zeile der dp_list.def: Name, Typ, Zugriff, Persistenz,
-# NVS-ID, Default, Min, Max, Deadband.
+# One DP(...) line of dp_list.def: name, type, access, persistence,
+# NVS ID, default, min, max, deadband.
 DP_RE = re.compile(
     r"^DP\(\s*"
     r"(?P<name>[A-Za-z0-9_]+)\s*,\s*"
@@ -40,10 +40,10 @@ DP_RE = re.compile(
     r"(?P<max>[^,]+?)\s*,\s*"
     r"(?P<deadband>[^)]+?)\s*\)"
 )
-# Optionale UI-Annotation am Zeilenende: /*@ key=value ... @*/
+# Optional UI annotation at the end of the line: /*@ key=value ... @*/
 ANNOTATION_RE = re.compile(r"/\*@(?P<body>.*?)@\*/")
 
-# Firmware-Typ -> C++-Werttyp der typisierten dp::-Konstante.
+# Firmware type -> C++ value type of the typed dp:: constant.
 CPP_TYPE = {
     "BOOL": "bool",
     "U8": "std::uint8_t",
@@ -57,8 +57,8 @@ CPP_TYPE = {
     "ENUM": "std::uint8_t",
     "STR": "std::string",
 }
-# Schreibweisen der dp_list.def -> Enumeratoren von DatapointType, Access
-# und Persistence im generierten Code.
+# Spellings in dp_list.def -> enumerators of DatapointType, Access
+# and Persistence in the generated code.
 ENUM_TYPE = {
     "BOOL": "Bool", "U8": "U8", "U16": "U16", "U32": "U32", "U64": "U64",
     "I8": "I8", "I16": "I16", "I32": "I32", "F32": "F32",
@@ -66,12 +66,12 @@ ENUM_TYPE = {
 }
 ENUM_ACCESS = {"RO": "ReadOnly", "RW": "ReadWrite", "WO": "WriteOnly"}
 ENUM_PERSIST = {"VOLATILE": "Volatile", "NVS": "Nvs", "STATIC": "Static"}
-# Zulaessige Werte des Poll-Policy-Overlays (Enumeratoren von PollClass).
+# Permitted values of the poll policy overlay (enumerators of PollClass).
 POLL_CLASSES = {"Realtime", "Status", "Config", "OnConnect", "Disabled"}
 
 
 def parse_number(token: str) -> float:
-    """dp_list.def-Zahl -> float.  'NAN' und '0.05f' sind beide gueltig."""
+    """dp_list.def number -> float.  'NAN' and '0.05f' are both valid."""
     token = token.strip().rstrip("fF")
     if token.upper() == "NAN":
         return math.nan
@@ -92,12 +92,11 @@ def parse_annotation(line: str) -> dict:
     return out
 
 
-# Liest alle DP(...)-Zeilen der dp_list.def in Dateireihenfolge und liefert
-# je Datenpunkt ein dict mit Wire-Vertrag (Name, Typ, Zugriff, Persistenz,
-# NVS-ID, Default, Min, Max, Deadband) und UI-Annotationen (unit, decimals,
-# map, format; ohne Angabe "" bzw. -1). Zeilen, die nicht mit "DP("
-# beginnen, werden uebergangen; eine nicht parsbare DP-Zeile oder ein
-# unbekannter Typ bricht den Lauf ab.
+# Reads all DP(...) lines of dp_list.def in file order and returns one dict
+# per datapoint with the wire contract (name, type, access, persistence,
+# NVS ID, default, min, max, deadband) and UI annotations (unit, decimals,
+# map, format; "" or -1 if not given). Lines that do not start with "DP("
+# are skipped; an unparsable DP line or an unknown type aborts the run.
 def parse_dp_list(path: Path) -> list[dict]:
     points = []
     for raw in path.read_text(encoding="utf-8").splitlines():
@@ -131,8 +130,8 @@ def parse_dp_list(path: Path) -> list[dict]:
 
 
 def schema_hash(points: list[dict]) -> str:
-    """Stabil ueber alles, was den WIRE-Vertrag beeinflusst (ohne Poll-Policy
-    und ohne UI-Annotationen — die sind Client-Kosmetik)."""
+    """Stable across everything that affects the WIRE contract (without the
+    poll policy and without UI annotations — those are client cosmetics)."""
     hasher = hashlib.sha256()
     for point in points:
         fields = (
@@ -143,9 +142,9 @@ def schema_hash(points: list[dict]) -> str:
     return hasher.hexdigest()[:32]
 
 
-# Zahl als C++-double-Literal: NaN (keine Grenze / kein Wert) wird zur
-# Konstante kDatapointUnbounded, ganzzahlige Werte bekommen ".0", alles
-# andere die kuerzeste exakte Darstellung.
+# Number as a C++ double literal: NaN (no limit / no value) becomes the
+# constant kDatapointUnbounded, integral values get ".0", everything else
+# the shortest exact representation.
 def cpp_double(value: float) -> str:
     if math.isnan(value):
         return "kDatapointUnbounded"
@@ -154,41 +153,41 @@ def cpp_double(value: float) -> str:
     return repr(value)
 
 
-# Text als C++-Stringliteral; escaped werden nur Backslash und
-# Anfuehrungszeichen (Steuerzeichen kommen in dp_list.def nicht vor).
+# Text as a C++ string literal; only backslash and double quote are
+# escaped (control characters do not occur in dp_list.def).
 def cpp_string(value: str) -> str:
     escaped = value.replace("\\", "\\\\").replace('"', '\\"')
     return f'"{escaped}"'
 
 
-# Erzeugt den kompletten Text von generated.hpp: Schema-Hash und Anzahl,
-# enum DatapointId (Index = Position in dp_list.def), Deskriptortabelle
-# und die typisierten dp::-Konstanten. Die Poll-Klasse kommt aus dem
-# Overlay (Eintrag je Datenpunkt, sonst dessen "default", sonst "Status").
-# Bricht ab, wenn das Overlay unbekannte Datenpunkte oder eine unbekannte
-# Poll-Klasse nennt. source ist nur der Dateiname fuer den Dateikopf.
+# Produces the complete text of generated.hpp: schema hash and count,
+# enum DatapointId (index = position in dp_list.def), descriptor table
+# and the typed dp:: constants. The poll class comes from the overlay
+# (entry per datapoint, otherwise its "default", otherwise "Status").
+# Aborts if the overlay names unknown datapoints or an unknown poll
+# class. source is only the file name for the file header.
 def render(points: list[dict], policy: dict, source: str) -> str:
     default_class = policy.get("default", "Status")
     overrides = policy.get("datapoints", {})
     unknown = set(overrides) - {p["name"] for p in points}
     if unknown:
         raise SystemExit(
-            "client_poll_policy.json nennt unbekannte Datenpunkte: "
+            "client_poll_policy.json names unknown datapoints: "
             + ", ".join(sorted(unknown))
         )
 
-    # Dateikopf, Includes und die globalen Konstanten.
+    # File header, includes and the global constants.
     lines: list[str] = []
     out = lines.append
     out("// SPDX-License-Identifier: Apache-2.0")
     out("// Copyright (c) 2026 Melowsyne Unipessoal Lda")
     out("// Author: Sascha G. Eurich <se@melowsyne.com>")
     out("//")
-    out("// Generierter Datenpunktkatalog (IDs, Deskriptortabelle, typisierte dp::-Konstanten).")
-    out("// GENERIERT — NICHT VON HAND AENDERN.")
-    out(f"// Quelle:  {source}")
-    out("// Overlay: tools/client_poll_policy.json (Client-Poll-Policy)")
-    out("// Neu erzeugen: python3 tools/generate_datapoints.py --dp-list <pfad>")
+    out("// Generated datapoint catalog (IDs, descriptor table, typed dp:: constants).")
+    out("// GENERATED — DO NOT EDIT BY HAND.")
+    out(f"// Source:  {source}")
+    out("// Overlay: tools/client_poll_policy.json (client poll policy)")
+    out("// Regenerate: python3 tools/generate_datapoints.py --dp-list <path>")
     out("#pragma once")
     out("")
     out("#include <array>")
@@ -201,30 +200,30 @@ def render(points: list[dict], policy: dict, source: str) -> str:
     out("")
     out("namespace fountainer {")
     out("")
-    out("// Aendert sich, sobald ein Datenpunkt hinzukommt, verschwindet oder")
-    out("// seinen Typ/Zugriff/Wertebereich aendert (UI-Annotationen zaehlen nicht).")
+    out("// Changes as soon as a datapoint is added, removed or changes its")
+    out("// type/access/value range (UI annotations do not count).")
     out(f'inline constexpr std::string_view kDatapointSchemaHash = "{schema_hash(points)}";')
     out(f"inline constexpr std::size_t kDatapointCount = {len(points)};")
     out("")
     out("inline constexpr double kDatapointUnbounded =")
     out("    std::numeric_limits<double>::quiet_NaN();")
     out("")
-    out("// Stabile Reihenfolge == Reihenfolge in dp_list.def == Index in der")
-    out("// Deskriptortabelle. NICHT als persistenter Schluessel verwenden —")
-    out("// dafuer ist der Wire-Name da.")
+    out("// Stable order == order in dp_list.def == index in the descriptor")
+    out("// table. Do NOT use as a persistent key — that is what the wire name")
+    out("// is for.")
     out("enum class DatapointId : std::uint16_t {")
     for index, point in enumerate(points):
         out(f"    {point['name']} = {index},")
     out("};")
     out("")
-    # Deskriptortabelle: eine Zeile je Datenpunkt. Das Zeilenformat wird
-    # auch von tools/fake_device.py per regulaerem Ausdruck gelesen.
+    # Descriptor table: one line per datapoint. The line format is also
+    # read by tools/fake_device.py via a regular expression.
     out("inline constexpr std::array<DatapointDescriptor, kDatapointCount>")
     out("    kDatapointDescriptors = {{")
     for index, point in enumerate(points):
         poll = overrides.get(point["name"], default_class)
         if poll not in POLL_CLASSES:
-            raise SystemExit(f"unbekannte Poll-Klasse {poll!r} fuer {point['name']}")
+            raise SystemExit(f"unknown poll class {poll!r} for {point['name']}")
         meta = (
             f"{{{cpp_string(point['unit'])}, {point['decimals']}, "
             f"{cpp_double(point['deadband'])}, {cpp_string(point['map'])}, "
@@ -242,8 +241,8 @@ def render(points: list[dict], policy: dict, source: str) -> str:
         )
     out("    }};")
     out("")
-    # descriptor() kann erst hier definiert werden, weil es die Tabelle
-    # braucht; danach die typisierten Konstanten im Namespace dp.
+    # descriptor() can only be defined here because it needs the table;
+    # then the typed constants in namespace dp.
     out("template <typename T, Access A, Persistence P>")
     out("constexpr const DatapointDescriptor&")
     out("Datapoint<T, A, P>::descriptor() const noexcept")
@@ -251,7 +250,7 @@ def render(points: list[dict], policy: dict, source: str) -> str:
     out("    return kDatapointDescriptors[index];")
     out("}")
     out("")
-    out("// Typisierte Konstanten — die Default-API (Konzept §10.1).")
+    out("// Typed constants — the default API (concept §10.1).")
     out("//   client.datapoints().read(dp::Fon_Current_Pressure)  -> Result<float>")
     out("namespace dp {")
     out("")
@@ -271,10 +270,10 @@ def render(points: list[dict], policy: dict, source: str) -> str:
     return "\n".join(lines) + "\n"
 
 
-# Kommandozeile: dp_list.def und Overlay einlesen, Header rendern und
-# schreiben. Mit --check wird nichts geschrieben, sondern nur mit der
-# eingecheckten Datei verglichen. Exit-Code 0 = geschrieben bzw. aktuell,
-# 1 = veraltet (--check), 2 = dp_list.def nicht gefunden.
+# Command line: read dp_list.def and the overlay, render the header and
+# write it. With --check nothing is written; the result is only compared
+# with the checked-in file. Exit code 0 = written or up to date,
+# 1 = outdated (--check), 2 = dp_list.def not found.
 def main() -> int:
     repo = Path(__file__).resolve().parent.parent
     parser = argparse.ArgumentParser(description=__doc__)
@@ -282,7 +281,7 @@ def main() -> int:
         "--dp-list",
         type=Path,
         default=repo.parent / "fountainer_firmware/src/components/datapoints/dp_list.def",
-        help="Pfad zur dp_list.def der Firmware",
+        help="path to the firmware's dp_list.def",
     )
     parser.add_argument("--policy", type=Path, default=repo / "tools/client_poll_policy.json")
     parser.add_argument(
@@ -291,12 +290,12 @@ def main() -> int:
     parser.add_argument(
         "--check",
         action="store_true",
-        help="nur pruefen, ob die eingecheckte Datei aktuell ist (Exit 1 sonst)",
+        help="only check whether the checked-in file is up to date (exit 1 otherwise)",
     )
     args = parser.parse_args()
 
     if not args.dp_list.is_file():
-        print(f"dp_list.def nicht gefunden: {args.dp_list}", file=sys.stderr)
+        print(f"dp_list.def not found: {args.dp_list}", file=sys.stderr)
         return 2
 
     points = parse_dp_list(args.dp_list)
@@ -306,14 +305,14 @@ def main() -> int:
     if args.check:
         current = args.out.read_text(encoding="utf-8") if args.out.is_file() else ""
         if current != rendered:
-            print(f"{args.out} ist NICHT aktuell — neu generieren.", file=sys.stderr)
+            print(f"{args.out} is NOT up to date — regenerate.", file=sys.stderr)
             return 1
-        print(f"{args.out}: aktuell ({len(points)} Datenpunkte)")
+        print(f"{args.out}: up to date ({len(points)} datapoints)")
         return 0
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(rendered, encoding="utf-8")
-    print(f"{args.out}: {len(points)} Datenpunkte, schema {schema_hash(points)}")
+    print(f"{args.out}: {len(points)} datapoints, schema {schema_hash(points)}")
     return 0
 
 

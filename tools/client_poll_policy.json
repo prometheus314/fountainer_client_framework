@@ -1,12 +1,12 @@
 {
   "_comment": [
-    "CLIENT-Poll-Policy — bewusst getrennt von der Firmware-Quelle",
-    "dp_list.def (Konzept 13.3). Aendert nur, WIE OFT der DatapointPoller",
-    "einen Wert nachlaedt; niemals die Protokoll- oder Geraetesemantik.",
-    "Realtime = 1 s, Status = 5 s, Config = 60 s, OnConnect = einmal nach",
-    "Fountain-RUNNING, Disabled = nie automatisch (nur explizites read()).",
-    "Network_Password/Backup_Password/Web_Password sind Disabled, weil sie sensibel sind;",
-    "Network_Save/Log_Command/Script_Command sind Kommando-Datenpunkte und werden nie gepollt."
+    "CLIENT poll policy — deliberately separate from the firmware source",
+    "dp_list.def (concept 13.3). Only changes HOW OFTEN the DatapointPoller",
+    "reloads a value; never the protocol or device semantics.",
+    "Realtime = 1 s, Status = 5 s, Config = 60 s, OnConnect = once after",
+    "Fountain RUNNING, Disabled = never automatically (explicit read() only).",
+    "Network_Password/Backup_Password/Web_Password are Disabled because they are sensitive;",
+    "Network_Save/Log_Command/Script_Command are command datapoints and are never polled."
   ],
   "default": "Status",
   "datapoints": {
