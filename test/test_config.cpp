@@ -506,3 +506,68 @@ TEST_CASE("fountain sequence rejects negative delays and non-positive timeouts")
                     std::runtime_error);
     CHECK_NOTHROW(load_config(with_step(R"({ "type": "dp_read", "delay_ms": 0, "timeout_s": 1 })")));
 }
+
+// make_client() uebersetzt die Konfiguration in einen eingerichteten Client:
+// mTLS mit den drei Dateien, bei einer IP-Adresse und verify_hostname "auto"
+// nur Kettenpruefung, erwartete device_id sowie Timeouts und Reconnect aus
+// der Datei. Mit use_mtls=false gibt es kein Client-Zertifikat, mit einem
+// DNS-Namen wird dieser mitgeprueft. Fehlt die Schluesseldatei, scheitert
+// der Bau statt erst die Verbindung.
+TEST_CASE("make_client builds a configured client from the configuration")
+{
+    using namespace fountainer;
+    ConfigFixture fx;
+    {
+        std::ofstream key(fx.path("hmac.key"));
+        key << "000102030405060708090a0b0c0d0e0f"
+               "101112131415161718191a1b1c1d1e1f\n";
+    }
+
+    Config config;
+    config.device.host = "192.0.2.10";
+    config.tls.ca_file = fx.path("ca.crt");
+    config.tls.client_cert_file = fx.path("client.crt");
+    config.tls.client_key_file = fx.path("client.key");
+    config.connection.connect_timeout = std::chrono::seconds{7};
+    config.connection.auto_reconnect = false;
+    config.fountain.device_id = "esp32-test";
+    config.fountain.hmac_key_file = fx.path("hmac.key");
+    config.fountain.handshake_timeout = std::chrono::seconds{9};
+
+    SECTION("mutual TLS, IP address: chain-only verification")
+    {
+        auto client = make_client(config);
+        REQUIRE(client.has_value());
+        const auto* tls = client->security().tls();
+        REQUIRE(tls != nullptr);
+        CHECK(tls->uses_mutual_tls());
+        CHECK(tls->identity_policy() == EndpointIdentityPolicy::VerifyCertificateChainOnly);
+        CHECK(client->security().expected_device_id() == "esp32-test");
+        CHECK(client->options().connect_timeout == std::chrono::seconds{7});
+        CHECK(client->options().handshake_timeout == std::chrono::seconds{9});
+        CHECK_FALSE(client->options().reconnect.enabled);
+    }
+    SECTION("use_mtls off, DNS name: no client certificate, name is verified")
+    {
+        config.device.host = "pump.example";
+        config.tls.use_mtls = false;
+        auto client = make_client(config);
+        REQUIRE(client.has_value());
+        const auto* tls = client->security().tls();
+        REQUIRE(tls != nullptr);
+        CHECK_FALSE(tls->uses_mutual_tls());
+        CHECK(tls->identity_policy() == EndpointIdentityPolicy::VerifyDnsName);
+    }
+    SECTION("verify_peer off is passed on as the unsafe option")
+    {
+        config.tls.verify_peer = false;
+        auto client = make_client(config);
+        REQUIRE(client.has_value());
+        CHECK(client->security().tls()->unsafe().disable_peer_verification);
+    }
+    SECTION("missing key file fails the build")
+    {
+        config.fountain.hmac_key_file = fx.path("missing.key");
+        CHECK_FALSE(make_client(config).has_value());
+    }
+}

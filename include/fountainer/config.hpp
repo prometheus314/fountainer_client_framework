@@ -14,6 +14,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include <fountainer/client.hpp>
+
 namespace fountainer {
 
 // Sektion "device": Adresse des Geraets (path muss mit '/' beginnen, port
@@ -95,5 +97,11 @@ struct Config {
 // Laedt und VALIDIERT die Konfiguration; wirft std::runtime_error mit einer
 // verstaendlichen Meldung bei jedem Verstoss (Konzept §11).
 Config load_config(const std::string& path);
+
+// Baut aus einer geladenen Konfiguration einen fertig eingerichteten Client
+// (noch nicht verbunden): Endpunkt, TLS (mit oder ohne Client-Zertifikat,
+// je nach tls.use_mtls), erwartete device_id, HMAC-Schluessel aus der
+// Schluesseldatei, Timeouts und Reconnect-Verhalten.
+[[nodiscard]] Result<Client> make_client(const Config& config);
 
 }  // namespace fountainer

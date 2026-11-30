@@ -211,66 +211,6 @@ std::optional<FountainState> parse_state(const std::string& text)
     return std::nullopt;
 }
 
-// --- Client aus der Config aufbauen -----------------------------------------
-
-// Heuristik fuer verify_hostname=auto: nur Ziffern und Punkte (IPv4) oder
-// ein Doppelpunkt (IPv6) gelten als IP-Adresse statt DNS-Name.
-bool is_ip_literal(const std::string& host)
-{
-    return host.find_first_not_of("0123456789.") == std::string::npos ||
-           host.find(':') != std::string::npos;
-}
-
-// Uebersetzt tls.verify_hostname in die Identitaetspolicy: "off" und "auto"
-// bei einer IP-Adresse pruefen nur die Kette gegen die private CA
-// (DHCP-Geraete-IP ohne IP-SAN), sonst wird der DNS-Name mitgeprueft.
-EndpointIdentityPolicy identity_policy(const Config& config)
-{
-    const auto& mode = config.tls.verify_hostname;
-    if (mode == "off" || (mode == "auto" && is_ip_literal(config.device.host))) {
-        return EndpointIdentityPolicy::VerifyCertificateChainOnly;
-    }
-    return EndpointIdentityPolicy::VerifyDnsName;
-}
-
-// Config-Datei -> Framework-Objekte.
-// Setzt TLS-Zugangsdaten samt Identitaetspruefung des Endpunkts, erwartete
-// device_id, HMAC-Schluessel sowie Timeouts und Reconnect-Verhalten. Fehler
-// kommen von set_tls(), set_hmac() oder dem Laden der Schluesseldatei.
-Result<void> configure(Client& client, const Config& config)
-{
-    auto tls = TlsCredentials::mutual_tls(config.tls.ca_file,
-                                          config.tls.client_cert_file,
-                                          config.tls.client_key_file,
-                                          identity_policy(config));
-    // verify_peer=false schaltet die Zertifikatspruefung der Gegenstelle
-    // ganz ab — nur ueber die ausdruecklich "unsafe" benannte Option.
-    if (!config.tls.verify_peer) {
-        tls.set_unsafe_options(UnsafeTlsOptions{.disable_peer_verification = true});
-    }
-    if (auto status = client.security().set_tls(std::move(tls)); !status) {
-        return status;
-    }
-
-    // Geraeteidentitaet und HMAC-Schluessel fuer den Fountain-Handshake.
-    client.security().set_expected_device_id(config.fountain.device_id);
-    auto hmac = HmacCredentials::from_file(config.fountain.kid,
-                                           config.fountain.hmac_key_file);
-    if (!hmac) return fail(hmac.error());
-    if (auto status = client.security().set_hmac(std::move(*hmac)); !status) {
-        return status;
-    }
-
-    // Timeouts und Reconnect-Backoff aus der Config uebernehmen.
-    client.options().connect_timeout = config.connection.connect_timeout;
-    client.options().transport_idle_timeout = config.connection.idle_timeout;
-    client.options().handshake_timeout = config.fountain.handshake_timeout;
-    client.options().reconnect.enabled = config.connection.auto_reconnect;
-    client.options().reconnect.initial_delay = config.connection.reconnect_initial;
-    client.options().reconnect.max_delay = config.connection.reconnect_max;
-    return ok();
-}
-
 // --- Rohnachrichten (raw, script) -------------------------------------------
 
 // Sendet eine Rohnachricht passend zu ihrem Typ: Typen mit definierter
@@ -647,11 +587,9 @@ int main(int argc, char** argv)
 
     // Client aufbauen und verbinden — jedes Unterkommando (auch info)
     // braucht die laufende Session.
-    Client client{Endpoint{config.device.host, config.device.port,
-                           config.device.path, config.device.subprotocol}};
-    if (auto status = configure(client, config); !status) {
-        return print_error(status.error());
-    }
+    auto built = make_client(config);
+    if (!built) return print_error(built.error());
+    Client client = std::move(*built);
 
     auto connection = client.connect();
     if (!connection) return print_error(connection.error());

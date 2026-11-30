@@ -32,7 +32,7 @@ Neu rendern: mit der Structurizr CLI nach Mermaid exportieren
 
 ## Tests
 
-- **Unit-Tests** (`test/`, Catch2, 245 Testfälle): ohne Netz und ohne Gerät.
+- **Unit-Tests** (`test/`, Catch2, 247 Testfälle): ohne Netz und ohne Gerät.
   Der komplette Client läuft dabei über `test/support/fake_transport.hpp`
   (`FakeDevice` spielt die Geräteseite inkl. HMAC-Proof); der WSS-Transport
   wird gegen einen In-Process-Server mit zur Laufzeit erzeugten Zertifikaten

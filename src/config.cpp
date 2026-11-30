@@ -302,4 +302,63 @@ Config load_config(const std::string& path)
     return config;
 }
 
+namespace {
+
+// Heuristik fuer verify_hostname=auto: nur Ziffern und Punkte (IPv4) oder
+// ein Doppelpunkt (IPv6) gelten als IP-Adresse statt DNS-Name.
+bool is_ip_literal(const std::string& host)
+{
+    return host.find_first_not_of("0123456789.") == std::string::npos ||
+           host.find(':') != std::string::npos;
+}
+
+// Uebersetzt tls.verify_hostname in die Identitaetspolicy: "off" und "auto"
+// bei einer IP-Adresse pruefen nur die Kette gegen die private CA
+// (DHCP-Geraete-IP ohne IP-SAN), sonst wird der DNS-Name mitgeprueft.
+EndpointIdentityPolicy identity_policy(const Config& config)
+{
+    const auto& mode = config.tls.verify_hostname;
+    if (mode == "off" || (mode == "auto" && is_ip_literal(config.device.host))) {
+        return EndpointIdentityPolicy::VerifyCertificateChainOnly;
+    }
+    return EndpointIdentityPolicy::VerifyDnsName;
+}
+
+}  // namespace
+
+Result<Client> make_client(const Config& config)
+{
+    const auto policy = identity_policy(config);
+    auto tls = config.tls.use_mtls
+                   ? TlsCredentials::mutual_tls(config.tls.ca_file,
+                                                config.tls.client_cert_file,
+                                                config.tls.client_key_file, policy)
+                   : TlsCredentials::server_only(config.tls.ca_file, policy);
+    // verify_peer=false schaltet die Zertifikatspruefung der Gegenstelle
+    // ganz ab — nur ueber die ausdruecklich "unsafe" benannte Option.
+    if (!config.tls.verify_peer) {
+        tls.set_unsafe_options(UnsafeTlsOptions{.disable_peer_verification = true});
+    }
+
+    auto hmac = HmacCredentials::from_file(config.fountain.kid,
+                                           config.fountain.hmac_key_file);
+    if (!hmac) return fail(hmac.error());
+
+    ClientOptions options;
+    options.connect_timeout = config.connection.connect_timeout;
+    options.transport_idle_timeout = config.connection.idle_timeout;
+    options.handshake_timeout = config.fountain.handshake_timeout;
+    options.reconnect.enabled = config.connection.auto_reconnect;
+    options.reconnect.initial_delay = config.connection.reconnect_initial;
+    options.reconnect.max_delay = config.connection.reconnect_max;
+
+    return Client::builder(Endpoint{config.device.host, config.device.port,
+                                    config.device.path, config.device.subprotocol})
+        .with_tls(std::move(tls))
+        .with_hmac(std::move(*hmac))
+        .with_expected_device(config.fountain.device_id)
+        .with_options(std::move(options))
+        .build();
+}
+
 }  // namespace fountainer
