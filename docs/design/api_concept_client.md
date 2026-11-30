@@ -2157,8 +2157,6 @@ The following poll class is a **client design recommendation**, not a firmware r
 | `Net_Send_Fail_Count` | `U32` | RO | VOLATILE | `0` | `NAN` | `NAN` | Status — 5 s |
 | `Net_Offline_Seconds` | `U32` | RO | VOLATILE | `0` | `NAN` | `NAN` | Status — 5 s |
 | `Net_Last_Offline_S` | `U32` | RO | VOLATILE | `0` | `NAN` | `NAN` | Status — 5 s |
-| `Ambient_Temperature` | `F32` | RO | VOLATILE | `0` | `NAN` | `NAN` | Status — 5 s |
-| `Ambient_Humidity` | `F32` | RO | VOLATILE | `0` | `NAN` | `NAN` | Status — 5 s |
 | `Fon_Current_Pressure` | `F32` | RO | VOLATILE | `0` | `NAN` | `NAN` | Realtime — 1 s default; 250–500 ms if needed |
 | `Fon_Sensor_Voltage_mV` | `U32` | RO | VOLATILE | `0` | `NAN` | `NAN` | Status — 5 s |
 | `Fon_Current_State` | `ENUM` | RO | VOLATILE | `0` | `NAN` | `NAN` | Realtime — 1 s default; 250–500 ms if needed |

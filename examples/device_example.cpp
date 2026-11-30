@@ -253,12 +253,12 @@ private:
 
         // For tools/GUIs that only know names at runtime: the return value
         // is a DatapointValue (std::variant over all wire types).
-        auto value = client_.datapoints().read("Ambient_Temperature");
+        auto value = client_.datapoints().read("Fon_Current_Pressure");
         if (value) {
-            const auto* descriptor = catalog::find("Ambient_Temperature");
+            const auto* descriptor = catalog::find("Fon_Current_Pressure");
             // to_display_string uses the catalog metadata (unit, decimal
             // places) from the dp_list.def annotations.
-            std::cout << "  Ambient_Temperature = "
+            std::cout << "  Fon_Current_Pressure = "
                       << to_display_string(*descriptor, *value) << '\n';
         }
 

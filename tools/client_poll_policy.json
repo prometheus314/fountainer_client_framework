@@ -33,8 +33,6 @@
     "Net_Send_Fail_Count": "Status",
     "Net_Offline_Seconds": "Status",
     "Net_Last_Offline_S": "Status",
-    "Ambient_Temperature": "Status",
-    "Ambient_Humidity": "Status",
     "Fon_Current_Pressure": "Realtime",
     "Fon_Sensor_Voltage_mV": "Status",
     "Fon_Current_State": "Realtime",

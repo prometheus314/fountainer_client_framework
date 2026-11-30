@@ -174,8 +174,8 @@ TEST_CASE("typed constants agree with the descriptor table")
 // this test must be updated deliberately.
 TEST_CASE("catalog matches the firmware inventory")
 {
-    CHECK(kDatapointCount == 141);
-    CHECK(kDatapointSchemaHash == "3075359ad7dc71da02c5ee0964448364");
+    CHECK(kDatapointCount == 139);
+    CHECK(kDatapointSchemaHash == "7fcc8dd5a30c3569e6853cabe858011e");
 
     std::size_t read_only = 0, read_write = 0, volatile_count = 0, nvs = 0,
                 static_count = 0;
@@ -186,10 +186,10 @@ TEST_CASE("catalog matches the firmware inventory")
         if (d.persistence == Persistence::Nvs) nvs++;
         if (d.persistence == Persistence::Static) static_count++;
     }
-    // Count from the dp_list.def of firmware 4.42.x (scripting + web UI).
-    CHECK(read_only == 84);
+    // Count from the dp_list.def of firmware 4.46.x (scripting + web UI).
+    CHECK(read_only == 82);
     CHECK(read_write == 57);
-    CHECK(volatile_count == 81);
+    CHECK(volatile_count == 79);
     CHECK(nvs == 56);
     CHECK(static_count == 4);
     // The catalog currently has no WriteOnly datapoint.
