@@ -1,4 +1,6 @@
-// Copyright (c) 2026 Melowsyne Unipessoal Lda, All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Melowsyne Unipessoal Lda
+// Author: Sascha G. Eurich <se@melowsyne.com>
 //
 // Fountain-v2.2-Nachrichtentabelle — HANDTRANSKRIPTION der normativen
 // Server-Tabelle fountain_proto/_messages.py (META, Z. 46-76). Bewusst kein
@@ -18,6 +20,8 @@
 
 namespace fountainer::protocol {
 
+// Envelope-Version "v": 2 fuer regulaere Nachrichten, 1 fuer die
+// Handshake-Familie (hello, hello_ack, protocol_mismatch).
 inline constexpr int kWireVersion = 2;
 inline constexpr int kHandshakeVersion = 1;
 
@@ -25,6 +29,9 @@ inline constexpr int kHandshakeVersion = 1;
 // (LOCAL_MAX_FRAME_SIZE, local_buffer_pool.h) — groessere Frames beenden die
 // Session. Teil des Wire-Vertrags, deshalb hier und nicht im Transport.
 inline constexpr std::size_t kMaxControlFrameBytes = 4096;
+// Im hello_ack ausgehandeltes Auth-Verfahren und sein Geltungsbereich,
+// sowie der Nachrichtentyp, mit dem das Geraet seinen Session-Proof (erster
+// signierter Frame) ueblicherweise liefert.
 inline constexpr std::string_view kAuthScheme = "hmac-sha256";
 inline constexpr std::string_view kAuthScope = "control";
 inline constexpr std::string_view kSessionProofMsg = "ota_check";
@@ -33,8 +40,13 @@ inline constexpr std::string_view kSessionProofMsg = "ota_check";
 // (also Geraet -> DIESES Programm; Rolleninversion, Konzept §3.1).
 enum class Direction { C2s, S2c };
 
+// Signaturpflicht eines Nachrichtentyps laut META: None = unsigniert,
+// Session = Session-Proof des Geraets, Control = HMAC-signierte
+// Control-Nachricht (alle von uns gesendeten Control-Typen werden signiert).
 enum class AuthLevel { None, Session, Control };
 
+// Eine Zeile der Nachrichtentabelle. request = Typ erwartet eine Antwort;
+// responses/response_count nennen die dafuer erlaubten Antworttypen.
 struct MessageMeta {
     std::string_view name;
     Direction direction;
@@ -44,6 +56,8 @@ struct MessageMeta {
     std::array<std::string_view, 2> responses;   // erlaubte Antworttypen
     std::uint8_t response_count;
 
+    // true, wenn type einer der erlaubten Antworttypen ist (bei
+    // response_count == 0 immer false).
     [[nodiscard]] constexpr bool accepts_response(std::string_view type) const
     {
         for (std::uint8_t i = 0; i < response_count; ++i) {
@@ -53,6 +67,8 @@ struct MessageMeta {
     }
 };
 
+// Die Tabelle selbst. Spalten: Name, Richtung, Wire-Version, Auth-Stufe,
+// Request-Flag, erlaubte Antworten, Anzahl der Antworten.
 inline constexpr std::array<MessageMeta, 22> kMessages = {{
     {"hello",             Direction::C2s, 1, AuthLevel::None,    true,  {"hello_ack", ""},                 1},
     {"hello_ack",         Direction::S2c, 1, AuthLevel::None,    false, {"", ""},                          0},
