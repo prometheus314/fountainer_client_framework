@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
-# Copyright (c) 2026 Melowsyne Unipessoal Lda, All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Melowsyne Unipessoal Lda
+# Author: Sascha G. Eurich <se@melowsyne.com>
 #
-# Baut das fountainer_client_framework und fuehrt danach IMMER die Unit-Tests
-# aus (Arbeitspaket 07.11.26, Aufgabe 1). Aufruf:
+# Build-Skript: baut das fountainer_client_framework out-of-tree; die
+# Unit-Tests laufen dabei als Teil des Builds (CMake-Option
+# FOUNTAINER_RUN_TESTS_ON_BUILD). Aufruf:
 #
 #     bash build.sh [--release] [--asan] [--clean] [--no-tests]
 #                   [--hw <client-config.json>] [--docker]
@@ -11,13 +14,13 @@
 #   --asan      zusaetzlicher Build mit AddressSanitizer/UBSan in eigenem
 #               Build-Verzeichnis, Tests laufen darunter noch einmal
 #   --clean     Build-Verzeichnis vorher loeschen
-#   --no-tests  nur kompilieren (fuer CI-Stufen, die Tests separat fahren)
-#   --hw CFG    danach test/hardware/Test.cpp gegen ein ECHTES Geraet
-#               (nie gegen die Produktionspumpe — s. SESSION.md)
+#   --no-tests  nur kompilieren (FOUNTAINER_RUN_TESTS_ON_BUILD=OFF)
+#   --hw CFG    danach test/hardware/hardware_test.cpp gegen ein ECHTES Geraet
+#               (nur Test-/Entwicklungsgeraete, nie ein Produktivgeraet)
 #   --docker    stattdessen im Container bauen/testen (docker compose)
 #
-# Das Build-Verzeichnis liegt NICHT im Quellbaum: der SHARE ist ein
-# CIFS-Mount ohne Exec-Bit, dort laesst sich kein Binary starten.
+# Das Build-Verzeichnis liegt NICHT im Quellbaum (der Quellbaum darf auf
+# einem noexec-Mount liegen, dort liesse sich kein Binary starten).
 #   FOUNTAINER_BUILD_DIR   Basisverzeichnis (Default ~/.cache/fountainer_build)
 set -euo pipefail
 
@@ -40,7 +43,7 @@ while [ $# -gt 0 ]; do
         --no-tests) TESTS=0 ;;
         --hw)       shift; HW_CONFIG="${1:?--hw braucht eine Client-Config}" ;;
         --docker)   DOCKER=1 ;;
-        -h|--help)  sed -n '3,22p' "$0"; exit 0 ;;
+        -h|--help)  sed -n '6,24p' "$0"; exit 0 ;;
         *) echo "unbekannte Option: $1" >&2; exit 2 ;;
     esac
     shift
@@ -54,45 +57,41 @@ fi
 
 step() { echo; echo "== $* =="; }
 
+# Konfigurieren + bauen; die Unit-Tests laufen im Build-Schritt mit
+# (Target fountainer_run_tests), ein roter Test bricht den Build ab.
 configure_and_build() {   # <dir> <extra cmake args...>
     local dir="$1"; shift
     [ "${CLEAN}" = 1 ] && rm -rf "${dir}"
     local gen=()
     command -v ninja >/dev/null 2>&1 && gen=(-G Ninja)
-    cmake -S "${SRC}" -B "${dir}" -DCMAKE_BUILD_TYPE="${BUILD_TYPE}" "${gen[@]}" "$@" >/dev/null
+    local run_tests=OFF
+    [ "${TESTS}" = 1 ] && run_tests=ON
+    cmake -S "${SRC}" -B "${dir}" -DCMAKE_BUILD_TYPE="${BUILD_TYPE}" \
+        -DFOUNTAINER_RUN_TESTS_ON_BUILD="${run_tests}" "${gen[@]}" "$@" >/dev/null
     cmake --build "${dir}" -j"$(nproc)"
 }
 
-run_tests() {   # <dir>
-    ctest --test-dir "$1" --output-on-failure
-}
-
-step "Build (${BUILD_TYPE}) -> ${BUILD}"
+step "Build (${BUILD_TYPE}) + Unit-Tests -> ${BUILD}"
 configure_and_build "${BUILD}"
-
-if [ "${TESTS}" = 1 ]; then
-    step "Unit-Tests"
-    run_tests "${BUILD}"
-fi
 
 if [ "${ASAN}" = 1 ]; then
     SAN_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
-    step "Build mit ASan/UBSan -> ${BUILD}-asan"
-    configure_and_build "${BUILD}-asan" \
+    step "Build mit ASan/UBSan + Unit-Tests -> ${BUILD}-asan"
+    ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
+        configure_and_build "${BUILD}-asan" \
         -DCMAKE_CXX_FLAGS="${SAN_FLAGS}" -DCMAKE_EXE_LINKER_FLAGS="${SAN_FLAGS}"
-    if [ "${TESTS}" = 1 ]; then
-        step "Unit-Tests unter ASan/UBSan"
-        ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
-            run_tests "${BUILD}-asan"
-    fi
 fi
 
 if [ -n "${HW_CONFIG}" ]; then
     step "Hardware-Test gegen $(basename "${HW_CONFIG}")"
-    if grep -q '"192.168.1.51"\|esp32-a1b2c3d4e5f6' "${HW_CONFIG}"; then
-        echo "ABBRUCH: ${HW_CONFIG} zeigt auf die Produktionspumpe." >&2
-        exit 3
-    fi
+    # Sperrliste: Konfigurationen von Produktivgeraeten werden nie getestet.
+    # FOUNTAINER_HW_DENY = Leerzeichen-getrennte Muster (Host/IP/Device-ID).
+    for deny in ${FOUNTAINER_HW_DENY:-192.168.1.51 esp32-a1b2c3d4e5f6}; do
+        if grep -qF "${deny}" "${HW_CONFIG}"; then
+            echo "ABBRUCH: ${HW_CONFIG} enthaelt gesperrtes Ziel '${deny}'." >&2
+            exit 3
+        fi
+    done
     "${BUILD}/test/hardware_test" "${HW_CONFIG}"
 fi
 
