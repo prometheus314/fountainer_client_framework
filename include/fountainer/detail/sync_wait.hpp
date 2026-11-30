@@ -1,4 +1,6 @@
-// Copyright (c) 2026 Melowsyne Unipessoal Lda, All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Melowsyne Unipessoal Lda
+// Author: Sascha G. Eurich <se@melowsyne.com>
 //
 // detail::sync_wait — DIE eine Implementierung des synchronen Wrappers um
 // die asynchrone Kern-API (vorher viermal kopiert: Manager, Commands, Logs,
@@ -17,12 +19,15 @@
 #include <optional>
 #include <utility>
 
+#include <fountainer/detail/service_binding.hpp>
 #include <fountainer/result.hpp>
 
 namespace fountainer::detail {
 
-using BlockingRunner = std::function<Status(std::function<void()>)>;
-
+// Fuehrt start(completion) ueber runner aus und blockiert den Aufrufer, bis
+// completion das Ergebnis liefert. Leerer runner -> Internal; lehnt der
+// runner ab (z. B. Aufruf vom IO-Thread), kommt dessen Fehler zurueck.
+// Kein eigenes Timeout: die Completion muss garantiert kommen.
 template <typename T, typename Start>
 Result<T> sync_wait(const BlockingRunner& runner, Start&& start)
 {
@@ -30,6 +35,9 @@ Result<T> sync_wait(const BlockingRunner& runner, Start&& start)
         return fail(internal_error("service is not bound to a client"));
     }
 
+    // Uebergabepunkt zwischen IO-Thread (schreibt result) und Aufrufer
+    // (wartet). Per shared_ptr gehalten, damit er eine spaete Completion
+    // ueberlebt.
     struct Shared {
         std::mutex mutex;
         std::condition_variable cv;
@@ -37,6 +45,8 @@ Result<T> sync_wait(const BlockingRunner& runner, Start&& start)
     };
     auto shared = std::make_shared<Shared>();
 
+    // Auf dem IO-Thread: Operation starten; ihre Completion legt das
+    // Ergebnis ab und weckt den wartenden Aufrufer.
     auto status = runner([shared, start = std::forward<Start>(start)]() mutable {
         start([shared](Result<T> value) {
             std::lock_guard lock(shared->mutex);
@@ -46,6 +56,7 @@ Result<T> sync_wait(const BlockingRunner& runner, Start&& start)
     });
     if (!status) return fail(status.error());
 
+    // Blockieren, bis die Completion das Ergebnis abgelegt hat.
     std::unique_lock lock(shared->mutex);
     shared->cv.wait(lock, [&] { return shared->result.has_value(); });
     return std::move(*shared->result);
