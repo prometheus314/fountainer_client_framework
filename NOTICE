@@ -1,0 +1,21 @@
+Fountainer Client Framework
+Copyright 2026 Melowsyne Unipessoal Lda
+Author: Sascha G. Eurich <se@melowsyne.com>
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+The software is provided "AS IS", without warranties or conditions of any kind;
+in no event shall the copyright holder or the author be liable for any damages
+(see sections 7 and 8 of the license).
+"Melowsyne" and "Fountainer" are names of Melowsyne Unipessoal Lda; the license grants no trademark rights.
+
+Third-party components:
+- None are bundled or vendored in this repository.
+
+Build/runtime dependencies installed separately (system packages), not distributed here:
+- Boost (Asio, Beast, System) (BSL-1.0)
+- OpenSSL 3 (Apache-2.0)
+- nlohmann/json (MIT)
+- Catch2 v3 (BSL-1.0) - tests only
+- websockets for Python (BSD-3-Clause) - tools only
+- The Docker image is based on debian:trixie-slim (Debian packages under
+  their respective licenses).
