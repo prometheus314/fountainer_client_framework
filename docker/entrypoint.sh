@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Melowsyne Unipessoal Lda
+# Author: Sascha G. Eurich <se@melowsyne.com>
+#
 # Entrypoint des Client-Containers: konfiguriert und baut aus dem gemounteten
 # Quellcode (/app) in das Named Volume /app/build und fuehrt dann das
-# gewuenschte Kommando aus.
+# gewuenschte Kommando aus. Die Unit-Tests laufen bei jedem Build mit
+# (FOUNTAINER_RUN_TESTS_ON_BUILD, Default ON).
 #
-#   build             -> nur kompilieren
-#   test              -> kompilieren + Unit-Tests (ctest)
+#   build             -> kompilieren (inkl. Unit-Tests)
+#   test              -> kompilieren (inkl. Unit-Tests), dann ctest erneut
 #   run [args...]     -> kompilieren + fountainer-cli starten
 #   runonly [args...] -> NUR starten (kein Build) — fuer Multi-Client: einmal
 #                        `build`, dann N Container mit `runonly` (keine
@@ -37,7 +42,7 @@ case "${cmd}" in
         fi
         # exec: die CLI wird PID 1 und erhaelt SIGINT/SIGTERM direkt
         exec /app/build/fountainer-cli \
-            "${CLIENT_CONFIG:-/app/config/client.docker.json}" "$@"
+            "${CLIENT_CONFIG:-/app/config/client.json}" "$@"
         ;;
     *)
         echo "unknown command: ${cmd} (expected build|test|run|runonly)" >&2

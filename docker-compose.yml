@@ -1,19 +1,24 @@
-# fountainer_client_framework — Client-Applikation + lokaler mTLS-Testserver.
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Melowsyne Unipessoal Lda
+# Author: Sascha G. Eurich <se@melowsyne.com>
+#
+# Docker-Compose-Definition: Client-Container (Build/Test/CLI).
 #
 # Mounts:
-#   .                    -> /app    Quellcode + Konfiguration (vboxsf)
+#   .                    -> /app    Quellcode + Konfiguration
 #   ../DO_NOT_COMMIT/CA  -> /certs  Testbed-PKI (read-only, niemals committen)
 #   fcf_build (Volume)   -> /app/build
-#     Named Volume statt Bind-Mount: das vboxsf-Share verliert Exec-Bits,
-#     dort waere das gebaute Binary nicht ausfuehrbar.
+#     Named Volume statt Bind-Mount: auf einem Share ohne Exec-Bits (vboxsf/CIFS)
+#     waere das gebaute Binary nicht ausfuehrbar.
 #
 # Typische Aufrufe:
 #   docker compose build
-#   docker compose up -d test-server
-#   docker compose run --rm client build     # nur kompilieren
-#   docker compose run --rm client test      # Unit-Tests (ctest)
-#   docker compose up client                 # bauen + gegen test-server laufen
-#   CLIENT_CONFIG=/app/config/client.fnt-000001.json docker compose up client  # Devkit
+#   docker compose run --rm client build     # kompilieren (inkl. Unit-Tests)
+#   docker compose run --rm client test      # kompilieren + ctest
+#   CLIENT_CONFIG=/app/config/<geraet>.json docker compose up client  # bauen + watch
+#
+# Ohne Geraet: tools/fake_device.py mit config/client.fake.json
+# (siehe tools/integration_test.sh).
 
 services:
   client:
@@ -28,7 +33,7 @@ services:
       # HMAC-Keys der Geraete (fountain.hmac_key_file) — read-only, nie im Repo
       - ../DO_NOT_COMMIT/production_secrets:/secrets:ro
     environment:
-      CLIENT_CONFIG: ${CLIENT_CONFIG:-/app/config/client.docker.json}
+      CLIENT_CONFIG: ${CLIENT_CONFIG:-/app/config/client.json}
       BUILD_TYPE: ${BUILD_TYPE:-Debug}
     entrypoint: ["bash", "docker/entrypoint.sh"]
     command: ["run"]
@@ -97,27 +102,6 @@ services:
     stop_signal: SIGINT
     stop_grace_period: 15s
     profiles: ["campaign"]
-
-  test-server:
-    image: fountainer_client
-    build: .
-    container_name: fountainer_test_server
-    working_dir: /app
-    volumes:
-      - .:/app
-      - ../DO_NOT_COMMIT/CA:/certs:ro
-    environment:
-      # Dummy-Testbed-Passwort des Server-Keys (DO_NOT_COMMIT/CA/PASSWORDS.md)
-      TLS_KEY_PASSWORD: ${TLS_KEY_PASSWORD:-change-me}
-    command:
-      [
-        "python3", "tools/test_server.py",
-        "--host", "0.0.0.0",
-        "--port", "4443",
-        "--ca", "/certs/root/certs/ca.crt.pem",
-        "--cert", "/certs/server/server.crt.pem",
-        "--key", "/certs/server/server.key.pem",
-      ]
 
 volumes:
   fcf_build:

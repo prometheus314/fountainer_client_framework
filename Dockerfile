@@ -1,3 +1,7 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Melowsyne Unipessoal Lda
+# Author: Sascha G. Eurich <se@melowsyne.com>
+#
 # Toolchain- und Laufzeit-Image fuer den fountainer_client.
 # Quellcode, Zertifikate und Build-Verzeichnis kommen per Volume herein
 # (siehe docker-compose.yml) — das Image enthaelt bewusst keinen Code.
