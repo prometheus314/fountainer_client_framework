@@ -97,8 +97,14 @@ TEST_CASE("read_all sends all wire names explicitly")
 {
     Harness h;
     h.manager.async_read_all([](auto) {});
-    REQUIRE(h.requests.size() == 1);
-    CHECK(h.requests[0].body["names"].size() == kDatapointCount);
+    // The full list does not fit the device's 2048 B frame: several requests.
+    REQUIRE(h.requests.size() > 1);
+    std::size_t names = 0;
+    for (const auto& request : h.requests) {
+        names += request.body["names"].size();
+        CHECK(request.body["names"].dump().size() <= 1600);
+    }
+    CHECK(names == kDatapointCount);
 }
 
 // The readback ends up in the cache without another dp_read.
@@ -364,11 +370,11 @@ TEST_CASE("start_defaults maps the poll classes from the generated catalog")
     }
     CHECK(polled == kDatapointCount - 6);
 
-    // More than 100 names do not fit into one request: the poller splits
-    // and counts every partial request individually.
-    CHECK(h.requests.size() == 2);
+    // The names do not fit into one frame: the poller splits and counts
+    // every partial request individually.
+    CHECK(h.requests.size() > 1);
     for (const auto& request : h.requests) {
-        CHECK(request.body["names"].size() <= 100);
+        CHECK(request.body["names"].dump().size() <= 1600);
     }
     CHECK(poller.stats().requests == h.requests.size());
 }

@@ -6,6 +6,8 @@
 // subscriptions.
 #include "fountainer/datapoints/manager.hpp"
 
+#include <memory>
+#include <optional>
 #include <utility>
 
 #include "fountainer/datapoints/constraints.hpp"
@@ -59,6 +61,10 @@ Status check_read_names(const std::vector<std::string>& names)
     }
     return ok();
 }
+
+// Budget for the names of ONE dp_read: each name costs its length plus
+// quotes and comma; the rest of the 2048 B frame is left for the envelope.
+constexpr std::size_t kMaxReadNamesBytes = 1500;
 
 DatapointSnapshot snapshot_from_read_response(const nlohmann::json& response)
 {
@@ -176,6 +182,40 @@ struct DatapointManager::Impl {
         for (auto& call : update_cache(snapshot, source, seq)) call();
     }
 
+    // One dp_read request. The response lambda holds this (the Impl): the
+    // manager must outlive the response.
+    void submit_read(std::vector<std::string> names, DatapointSource source,
+                     protocol::OperationPriority priority, ReadCompletion completion,
+                     std::string coalesce_key)
+    {
+        protocol::RequestSpec spec;
+        spec.type = "dp_read";
+        spec.body = {{"names", names}};
+        spec.priority = priority;
+        spec.coalesce_key = std::move(coalesce_key);
+
+        submit(std::move(spec),
+               [this, source, completion = std::move(completion)](
+                   Result<nlohmann::json> response) {
+                   if (!response) {
+                       completion(fail(response.error()));
+                       return;
+                   }
+                   // Only a JSON object can be evaluated; anything else would
+                   // throw on field access (IO thread).
+                   if (!response->is_object()) {
+                       completion(fail(protocol_error(ErrorCode::MalformedMessage,
+                                                      "dp_read response is not an object")));
+                       return;
+                   }
+                   auto snapshot = snapshot_from_read_response(*response);
+                   // Cache and subscribers first, then the caller - so the
+                   // completion already sees the updated cache.
+                   apply(snapshot, source, std::nullopt);
+                   completion(std::move(snapshot));
+               });
+    }
+
     DatapointWriteSet staged_copy() const
     {
         std::lock_guard lock(mutex);
@@ -196,7 +236,26 @@ void DatapointManager::bind(SubmitFn submit, BlockingRunner runner)
 
 // --- Async core ---
 
-// The response lambda holds this: the manager must outlive the response.
+std::vector<std::vector<std::string>> DatapointManager::split_for_frames(
+std::vector<std::string> names)
+{
+    std::vector<std::vector<std::string>> chunks(1);
+    std::size_t used = 0;
+    for (auto& name : names) {
+        const std::size_t cost = name.size() + 3;
+        if (!chunks.back().empty() && used + cost > kMaxReadNamesBytes) {
+            chunks.emplace_back();
+            used = 0;
+        }
+        used += cost;
+        chunks.back().push_back(std::move(name));
+    }
+    return chunks;
+}
+
+// A dp_read frame must fit the firmware's local receive buffer
+// (LOCAL_MAX_FRAME_SIZE = 2048 B, envelope included); a longer name list
+// is split into several requests and the answers are merged.
 void DatapointManager::async_read(std::vector<std::string> names,
                                   DatapointSource source,
                                   protocol::OperationPriority priority,
@@ -208,33 +267,48 @@ void DatapointManager::async_read(std::vector<std::string> names,
         return;
     }
 
-    protocol::RequestSpec spec;
-    spec.type = "dp_read";
-    spec.body = {{"names", names}};
-    spec.priority = priority;
-    spec.coalesce_key = std::move(coalesce_key);
+    auto chunks = split_for_frames(std::move(names));
+    if (chunks.size() == 1) {
+        impl_->submit_read(std::move(chunks.front()), source, priority,
+                    std::move(completion), std::move(coalesce_key));
+        return;
+    }
 
-    impl_->submit(
-        std::move(spec),
-        [this, source, completion = std::move(completion)](
-            Result<nlohmann::json> response) {
-            if (!response) {
-                completion(fail(response.error()));
-                return;
-            }
-            // Only a JSON object can be evaluated; anything else would
-            // throw on field access (IO thread).
-            if (!response->is_object()) {
-                completion(fail(protocol_error(ErrorCode::MalformedMessage,
-                                               "dp_read response is not an object")));
-                return;
-            }
-            auto snapshot = snapshot_from_read_response(*response);
-            // Cache and subscribers first, then the caller — so the
-            // completion already sees the updated cache.
-            impl_->apply(snapshot, source, std::nullopt);
-            completion(std::move(snapshot));
-        });
+    // All parts answer on the IO thread, one after the other: no lock needed.
+    struct Merge {
+        DatapointSnapshot snapshot;
+        std::optional<Error> error;
+        std::size_t pending;
+        ReadCompletion completion;
+    };
+    auto merge = std::make_shared<Merge>();
+    merge->pending = chunks.size();
+    merge->completion = std::move(completion);
+
+    for (std::size_t i = 0; i < chunks.size(); i++) {
+        auto key = coalesce_key.empty() ? std::string{}
+                                        : coalesce_key + "#" + std::to_string(i);
+        impl_->submit_read(std::move(chunks[i]), source, priority,
+                    [merge](Result<DatapointSnapshot> part) {
+                        if (part) {
+                            for (const auto& [name, value] : part->values()) {
+                                merge->snapshot.set(name, value);
+                            }
+                            for (const auto& name : part->unknown()) {
+                                merge->snapshot.add_unknown(name);
+                            }
+                        } else if (!merge->error) {
+                            merge->error = part.error();
+                        }
+                        if (--merge->pending > 0) return;
+                        if (merge->error) {
+                            merge->completion(fail(*merge->error));
+                        } else {
+                            merge->completion(std::move(merge->snapshot));
+                        }
+                    },
+                    std::move(key));
+    }
 }
 
 // The coalesce key "read_all" lets the dispatcher merge full reads that

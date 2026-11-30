@@ -68,11 +68,19 @@ public:
     // An empty list is an error (the firmware would locally return only the
     // VOLATILE points, §12). Without network: EmptySelection, UnknownDatapoint.
     // Values are cached and reported to subscriptions before completion runs.
+    // A name list too long for one frame is sent as several requests; the
+    // completion gets the merged snapshot or the first error.
+    // Splits a name list into parts that each fit one dp_read frame of the
+    // device (2048 B including the envelope); order is preserved.
+    [[nodiscard]] static std::vector<std::vector<std::string>> split_for_frames(
+        std::vector<std::string> names);
+
     void async_read(std::vector<std::string> names, DatapointSource source,
                     protocol::OperationPriority priority, ReadCompletion completion,
                     std::string coalesce_key = {});
 
-    // ONE dp_read with all names; pending read_all calls are coalesced.
+    // All names, split into as few dp_read requests as the device's frame
+    // limit allows; pending read_all calls are coalesced.
     void async_read_all(ReadCompletion completion);
 
     // Atomic dp_write. A changes.validate() error comes back without network;

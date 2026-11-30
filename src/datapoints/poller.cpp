@@ -16,11 +16,6 @@ namespace {
 
 constexpr const char* kLogCat = "POLLER";
 
-// A dp_read request must stay below the 4096 B frame limit; with names of
-// up to 25 characters, 100 names ≈ 2.8 KB — conservative, and almost
-// always enough for the full catalog in one cycle.
-constexpr std::size_t kMaxNamesPerRequest = 100;
-
 }  // namespace
 
 // Everything except manager is protected by mutex: configuration comes
@@ -352,19 +347,15 @@ void DatapointPoller::send_keepalive()
 // holds this — the poller must outlive the response.
 void DatapointPoller::send_poll_requests(const std::vector<std::string>& due)
 {
+    auto chunks = DatapointManager::split_for_frames(due);
     {
         std::lock_guard lock(impl_->mutex);
         impl_->stats.cycles++;
-        impl_->stats.requests +=
-            (due.size() + kMaxNamesPerRequest - 1) / kMaxNamesPerRequest;
+        impl_->stats.requests += chunks.size();
         if (due.size() > 1) impl_->stats.coalesced_points += due.size();
     }
 
-    for (std::size_t offset = 0; offset < due.size();
-         offset += kMaxNamesPerRequest) {
-        const auto end = std::min(due.size(), offset + kMaxNamesPerRequest);
-        std::vector<std::string> chunk(due.begin() + offset, due.begin() + end);
-
+    for (auto& chunk : chunks) {
         impl_->manager.async_read(
             chunk, DatapointSource::PeriodicPoll, protocol::OperationPriority::Polling,
             [this, chunk](Result<DatapointSnapshot> result) {

@@ -379,7 +379,7 @@ int main(int argc, char** argv)
     // destructor takes over (best effort). Without a baseline nothing is
     // written: abort.
     auto guard = DatapointRestoreGuard::capture_all_writable(
-        client.datapoints(), {"Network_Save", "Log_Command"});
+        client.datapoints(), {kNoWrite.begin(), kNoWrite.end()});
     check(guard.has_value(), "baseline saved",
           guard ? std::to_string(guard->baseline().size()) + " points"
                 : guard.error().to_string());
