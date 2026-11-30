@@ -1,0 +1,73 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Melowsyne Unipessoal Lda
+#
+# Builds the library and runs the unit tests (no network, no device) - once
+# normally, once under ASan/UBSan. Same toolchain as in the Dockerfile
+# (Debian trixie: GCC 14, Boost, OpenSSL 3, Catch2 v3).
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    container: debian:trixie-slim
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Debug
+            build_type: Debug
+            cxx_flags: ""
+          - name: Release
+            build_type: Release
+            cxx_flags: ""
+          - name: ASan/UBSan
+            build_type: Debug
+            cxx_flags: "-fsanitize=address,undefined -fno-omit-frame-pointer"
+    env:
+      ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
+      UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+    steps:
+      - name: Install dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+              ca-certificates git g++ cmake ninja-build \
+              libboost-dev libboost-system-dev libssl-dev \
+              nlohmann-json3-dev catch2 libcatch2-dev openssl
+
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
+          -DCMAKE_CXX_FLAGS="${{ matrix.cxx_flags }}"
+          -DCMAKE_EXE_LINKER_FLAGS="${{ matrix.cxx_flags }}"
+          -DFOUNTAINER_RUN_TESTS_ON_BUILD=OFF
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Unit tests
+        run: ctest --test-dir build --output-on-failure
+
+  scripts:
+    name: Scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Shell syntax
+        run: bash -n build.sh tools/integration_test.sh docker/entrypoint.sh
+      - name: Python syntax
+        run: python3 -m py_compile tools/*.py
+      - name: JSON files
+        run: |
+          for f in config/*.json tools/*.json; do
+              python3 -c "import json,sys; json.load(open(sys.argv[1]))" "$f"
+          done
