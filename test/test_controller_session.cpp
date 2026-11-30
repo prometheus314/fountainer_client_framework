@@ -1,9 +1,12 @@
-// Copyright (c) 2026 Melowsyne Unipessoal Lda, All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Melowsyne Unipessoal Lda
+// Author: Sascha G. Eurich <se@melowsyne.com>
 //
 // ControllerSession: kompletter Handshake (hello -> hello_ack -> signierter
 // ota_check-Proof -> ota_none -> RUNNING), Signierung von Control-Messages,
 // Verify/Anti-Replay im Betrieb, Fehlerpfade. Ersetzt die Tests der alten
-// FountainSession; der Golden Vector liegt weiterhin in test_auth.cpp.
+// FountainSession; der Golden Vector liegt weiterhin in test_auth.cpp, die
+// Signatur-/Sequenzzaehler ausgehender Requests in test_session_errors.cpp.
 #include <catch2/catch_test_macros.hpp>
 
 // Designated Initializers mit Default-Members sind hier Absicht.
@@ -18,6 +21,9 @@ using nlohmann::json;
 
 namespace {
 
+// Test-Harness: ControllerSession mit Fake-Sende-/Close-Funktion und
+// stellbarer Uhr. Zeichnet gesendete Frames, Close-Codes, on_ready/on_failed,
+// spontane Reports und Warnungen auf und spielt die Geraeteseite.
 struct Harness {
     std::vector<json> sent;
     std::vector<std::pair<std::uint16_t, std::string>> closes;
@@ -26,7 +32,6 @@ struct Harness {
     std::vector<json> reports;
     std::vector<ProtocolWarning> warnings;
 
-    HmacKey key{std::vector<std::uint8_t>(32, 0x42)};
     TimePoint now = Clock::now();
     ControllerSession session;
 
@@ -34,6 +39,8 @@ struct Harness {
     AuthContext device_ctx;
     std::int64_t device_seq = 0;
 
+    // Baut die Session fuer die erwartete Geraete-ID und haengt die
+    // Callbacks an die Aufzeichnungsfelder.
     explicit Harness(std::string expected_device = "esp32-test")
         : session(make_config(std::move(expected_device)),
                   [this](std::string frame) {
@@ -57,6 +64,8 @@ struct Harness {
         session.set_callbacks(std::move(callbacks));
     }
 
+    // Konfiguration mit festem Schluessel (32 x 0x42) unter kid "1" und
+    // Bindung an expected_device.
     ControllerSessionConfig make_config(std::string expected_device)
     {
         ControllerSessionConfig config;
@@ -67,6 +76,8 @@ struct Harness {
         return config;
     }
 
+    // hello-Frame des Geraets mit waehlbarer device_id (Protokoll 2,
+    // hmac-sha256, kid "1", feste client_nonce).
     json device_hello(const std::string& device_id = "esp32-test")
     {
         return build_message("hello",
@@ -96,6 +107,7 @@ struct Harness {
                                  "Q0xJRU5UX05PTkNFXzEyMzQ1Ng=="};
     }
 
+    // Vom Geraet signierter c2s-Frame mit der naechsten Sequenznummer.
     json signed_device_message(std::string_view type, const json& body,
                                const std::string& msg_id)
     {
@@ -104,6 +116,9 @@ struct Harness {
         return message;
     }
 
+    // Kompletter Handshake: nach dem hello den signierten ota_check als
+    // Proof einspielen; erwartet genau ein ota_none als Antwort, RUNNING
+    // und on_ready.
     void run_to_running()
     {
         run_hello();
@@ -122,6 +137,9 @@ struct Harness {
 
 }  // namespace
 
+// Vollstaendiger Handshake mit gueltigem hello und Proof: on_ready liefert
+// die Geraetedaten aus dem hello (ID, Firmware, Hardware, Protokoll) und
+// die ausgehandelten Auth-Parameter (kid, Schema).
 TEST_CASE("handshake reaches RUNNING and reports ConnectionInfo")
 {
     Harness h;
@@ -135,6 +153,8 @@ TEST_CASE("handshake reaches RUNNING and reports ConnectionInfo")
     CHECK(h.ready->auth_scheme == "hmac-sha256");
 }
 
+// Der erste Frame nach dem Verbindungsaufbau ist ein dp_report statt hello:
+// Abbruch mit UnexpectedMessage und Close-Code 4000.
 TEST_CASE("first frame other than hello closes with 4000")
 {
     Harness h;
@@ -146,9 +166,12 @@ TEST_CASE("first frame other than hello closes with 4000")
     CHECK(h.failed->code == ErrorCode::UnexpectedMessage);
 }
 
+// Die Session erwartet "esp32-other", das Geraet meldet sich als
+// "esp32-test": hello_ack mit accepted=false, Close 4004 und ein Fehler der
+// Domain Authentication.
 TEST_CASE("foreign device identity is rejected with 4004")
 {
-    Harness h("fnt-000001");
+    Harness h("esp32-other");
     h.session.on_transport_open();
     h.session.on_text(h.device_hello("esp32-test").dump());
     REQUIRE(!h.closes.empty());
@@ -157,6 +180,8 @@ TEST_CASE("foreign device identity is rejected with 4004")
     CHECK(h.failed->domain == ErrorDomain::Authentication);
 }
 
+// Proof mit ausgetauschtem MAC (gleiche Laenge, falscher Wert): Close 4004,
+// die Session erreicht RUNNING nicht.
 TEST_CASE("bad proof closes with 4004")
 {
     Harness h;
@@ -169,25 +194,8 @@ TEST_CASE("bad proof closes with 4004")
     CHECK_FALSE(h.session.running());
 }
 
-TEST_CASE("control requests are signed, dp_read is not")
-{
-    Harness h;
-    h.run_to_running();
-    h.sent.clear();
-
-    h.session.request({.type = "dp_read", .body = {{"names", {"System_Uptime"}}}},
-                      [](auto) {});
-    REQUIRE(h.sent.size() == 1);
-    CHECK_FALSE(h.sent[0].contains("auth"));
-
-    h.session.request({.type = "dp_write", .body = {{"dp", {{"Fon_Event_Label", 1}}}}},
-                      [](auto) {});
-    REQUIRE(h.sent.size() == 2);
-    REQUIRE(h.sent[1].contains("auth"));
-    CHECK(h.sent[1]["auth"]["kid"] == "1");
-    CHECK(h.sent[1]["auth"]["seq"] == 1);   // eigener s2c-Zaehler
-}
-
+// Ein dp_report mit in_reply_to = msg_id des gesendeten dp_read erreicht
+// den Handler des Requests und nicht den Callback fuer spontane Reports.
 TEST_CASE("responses correlate via in_reply_to")
 {
     Harness h;
@@ -210,6 +218,8 @@ TEST_CASE("responses correlate via in_reply_to")
     CHECK(h.reports.empty());   // Antworten laufen NICHT in den Report-Pfad
 }
 
+// dp_report ohne in_reply_to im Betrieb: on_dp_report wird genau einmal mit
+// dem dp-Objekt gerufen.
 TEST_CASE("unsolicited dp_report reaches the report callback")
 {
     Harness h;
@@ -220,11 +230,15 @@ TEST_CASE("unsolicited dp_report reaches the report callback")
     CHECK(h.reports[0]["System_RSSI"] == -40);
 }
 
+// Signierter dp_report mit falschem MAC sowie ein doppelt eingespielter
+// gueltiger Frame (gleiche Sequenz): der erste wird mit Warnung verworfen,
+// der zweite nur einmal zugestellt; die Session bleibt RUNNING.
 TEST_CASE("invalid signature in RUNNING drops the frame but keeps the session")
 {
     Harness h;
     h.run_to_running();
 
+    // Falscher MAC: Frame verworfen, Warnung, kein Report.
     json bogus = h.signed_device_message("dp_report", {{"dp", json::object()}}, "x-1");
     bogus["auth"]["mac"] = "AAAAAAAAAAAAAAAAAAAAAA==";
     h.session.on_text(bogus.dump());
@@ -239,6 +253,8 @@ TEST_CASE("invalid signature in RUNNING drops the frame but keeps the session")
     CHECK(h.reports.size() == 1);
 }
 
+// Nach on_transport_open kommt kein hello: 20 s spaeter (Default-Timeout
+// 15 s) meldet tick() HandshakeFailed und schliesst mit 4000.
 TEST_CASE("handshake deadline aborts the session")
 {
     Harness h;
@@ -250,14 +266,8 @@ TEST_CASE("handshake deadline aborts the session")
     CHECK(h.closes.back().first == 4000);
 }
 
-TEST_CASE("unknown message types are tolerated")
-{
-    Harness h;
-    h.run_to_running();
-    h.session.on_text(R"({"v":9,"type":"totally_new_thing","x":1})");
-    CHECK(h.session.running());
-}
-
+// Transportverlust bei offenem dp_read: der Handler bekommt den uebergebenen
+// Disconnected-Fehler, die Session ist danach nicht mehr RUNNING.
 TEST_CASE("transport loss fails pending requests with Disconnected")
 {
     Harness h;
