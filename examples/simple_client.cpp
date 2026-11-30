@@ -1,4 +1,6 @@
-// Copyright (c) 2026 Melowsyne Unipessoal Lda, All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Melowsyne Unipessoal Lda
+// Author: Sascha G. Eurich <se@melowsyne.com>
 //
 // Minimalbeispiel (Konzept §1): verbinden, einen Wert typisiert lesen,
 // einen Wert schreiben, sauber trennen.
@@ -12,6 +14,10 @@
 
 using namespace fountainer;
 
+// Ablauf: Sicherheit konfigurieren, verbinden, Druck lesen, Fon_Event_Label
+// schreiben, trennen. Exit-Code: 2 = falscher Aufruf, 1 = Fehler bei TLS,
+// HMAC-Datei, Verbindung oder Read, sonst 0 — auch wenn der Write scheitert
+// oder vom Geraet abgelehnt wird (das wird nur ausgegeben).
 int main(int argc, char** argv)
 {
     if (argc < 7) {
@@ -20,6 +26,8 @@ int main(int argc, char** argv)
         return 2;
     }
 
+    // Nur der Host wird angegeben; Port, Pfad und Subprotokoll bleiben auf
+    // den Standardwerten des Endpoint.
     Client client{Endpoint{argv[1]}};
 
     // Lokale Geraete-IP ohne DNS-Namen: Kette gegen die private CA pruefen —
@@ -32,8 +40,10 @@ int main(int argc, char** argv)
         return 1;
     }
 
+    // Optional: nur das Geraet mit dieser device_id akzeptieren.
     if (argc > 7) client.security().set_expected_device_id(argv[7]);
 
+    // HMAC-Schluessel fuer den Fountain-Handshake aus der Datei laden.
     auto hmac = HmacCredentials::from_file(argv[5], argv[6]);
     if (!hmac) {
         std::cerr << hmac.error().to_string() << '\n';
@@ -70,6 +80,7 @@ int main(int argc, char** argv)
         std::cout << "Fon_Event_Label written, readback ok\n";
     }
 
+    // Verbindung schliessen; das Ergebnis wird hier bewusst ignoriert.
     (void)client.disconnect();
     return 0;
 }

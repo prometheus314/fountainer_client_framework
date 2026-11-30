@@ -1,4 +1,6 @@
-// Copyright (c) 2026 Melowsyne Unipessoal Lda, All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Melowsyne Unipessoal Lda
+// Author: Sascha G. Eurich <se@melowsyne.com>
 //
 // Polling + Subscriptions (Konzept §13/§14): ein Scheduler buendelt die
 // faelligen Datenpunkte; die Anwendung liest aus dem Cache bzw. bekommt
@@ -17,9 +19,14 @@ using namespace fountainer;
 using namespace std::chrono_literals;
 
 namespace {
+// Wird vom SIGINT-Handler gesetzt und beendet die Warteschleife in main.
 volatile std::sig_atomic_t g_stop = 0;
 }
 
+// Ablauf: verbinden, Alert- und Druck-Callbacks anmelden, Polling starten
+// und bis Ctrl-C laufen lassen; danach letzten Cache-Wert und Poll-Statistik
+// ausgeben. Exit-Code: 2 = falscher Aufruf, 1 = HMAC-Datei oder Verbindung
+// fehlgeschlagen, sonst 0.
 int main(int argc, char** argv)
 {
     if (argc < 7) {
@@ -28,6 +35,8 @@ int main(int argc, char** argv)
         return 2;
     }
 
+    // mTLS gegen die private CA (nur Kettenpruefung) und HMAC-Schluessel
+    // setzen. Die Statuswerte der Setter werden hier nicht ausgewertet.
     Client client{Endpoint{argv[1]}};
     (void)client.security().set_tls(TlsCredentials::mutual_tls(
         argv[2], argv[3], argv[4],
@@ -39,6 +48,7 @@ int main(int argc, char** argv)
     }
     (void)client.security().set_hmac(std::move(*hmac));
 
+    // Blockiert, bis die Fountain-Session laeuft.
     auto connection = client.connect();
     if (!connection) {
         std::cerr << connection.error().to_string() << '\n';
@@ -56,6 +66,8 @@ int main(int argc, char** argv)
             std::cout << "pressure=" << change.value << '\n';
         });
 
+    // Poll-Plan: schnelle Prozesswerte jede Sekunde, Statuswerte alle 5 s,
+    // Stammdaten einmalig (nach start() bzw. nach jedem Reconnect).
     auto& poll = client.polling();
     poll.every(1s, dp::Fon_Current_Pressure, dp::Fon_Current_State,
                dp::Fon_Relay_Output);
@@ -63,6 +75,7 @@ int main(int argc, char** argv)
     poll.once(dp::Device_Serial_Number, dp::Device_SW_Version);
     poll.start();
 
+    // Bis Ctrl-C warten; die Callbacks oben liefern derweil die Ausgabe.
     std::signal(SIGINT, [](int) { g_stop = 1; });
     while (!g_stop) std::this_thread::sleep_for(200ms);
 
@@ -72,6 +85,7 @@ int main(int argc, char** argv)
                   << to_string(cached->quality) << ")\n";
     }
 
+    // Zeigt die Buendelung: Zahl der Requests gegen gebuendelte Punkte.
     const auto stats = poll.stats();
     std::cout << "requests=" << stats.requests
               << " coalesced=" << stats.coalesced_points << '\n';

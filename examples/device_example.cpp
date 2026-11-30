@@ -1,6 +1,8 @@
-// Copyright (c) 2026 Melowsyne Unipessoal Lda, All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Melowsyne Unipessoal Lda
+// Author: Sascha G. Eurich <se@melowsyne.com>
 //
-// Example.cpp — kommentiertes Lehrbeispiel fuer die fountainer-API.
+// device_example.cpp — kommentiertes Lehrbeispiel fuer die fountainer-API.
 //
 // Zeigt in EINER Klasse (DeviceExample) den kompletten Umgang mit einem
 // Geraet:
@@ -24,7 +26,7 @@
 // Bauen/Starten (Docker, Config wie CLI/Hardware-Test):
 //   docker compose run --rm client build
 //   docker compose run --rm --entrypoint "" client
-//       /app/build/example_class /app/config/client.fnt-000001.json
+//       /app/build/example_class /app/config/<geraet>.json
 //
 // Alle Schreibzugriffe sind SICHER gewaehlt (DatapointRestoreGuard stellt
 // die Ausgangswerte wieder her); destruktive Kommandos (reboot, wd_fault)
@@ -32,14 +34,17 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <iomanip>
 #include <iostream>
+#include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
 #include <fountainer/client.hpp>                     // High-Level-Fassade
 #include <fountainer/config.hpp>                     // JSON-Config (optional)
 #include <fountainer/datapoints/constraints.hpp>     // Cross-Field-Regeln
-#include <fountainer/datapoints/generated.hpp>       // dp::... (104 Punkte)
+#include <fountainer/datapoints/generated.hpp>       // dp::... (typisierte Konstanten)
 #include <fountainer/datapoints/restore_guard.hpp>   // Baseline-Restore
 #include <fountainer/logging/logger.hpp>
 
@@ -54,14 +59,12 @@ using namespace std::chrono_literals;
 // ===========================================================================
 class DeviceExample {
 public:
-    // -----------------------------------------------------------------------
     // 1. VERBINDEN
     //
     // Der Builder sammelt die Konfiguration und validiert sie beim build()
     // (fehlende/unlesbare Zertifikatsdateien fallen HIER auf, nicht erst
     // beim connect). Rueckgabe ist Result<Client> — Fehler sind Werte,
     // keine Exceptions.
-    // -----------------------------------------------------------------------
     static Result<DeviceExample> create(const Config& config)
     {
         // HMAC-Schluessel (64 Hex-Zeichen) aus der Datei laden. Der Pfad
@@ -97,7 +100,9 @@ public:
         return DeviceExample(std::move(*built));
     }
 
-    // Fuehrt alle Beispielabschnitte nacheinander aus.
+    // Fuehrt alle Beispielabschnitte nacheinander aus. Exit-Code 1, wenn
+    // die Verbindung nicht zustande kommt, sonst 0 — Fehler einzelner
+    // Abschnitte werden nur ausgegeben.
     int run()
     {
         if (!connect()) return 1;
@@ -117,17 +122,22 @@ public:
     }
 
 private:
+    // Uebernimmt den fertig gebauten Client und meldet die Event-Callbacks
+    // an; privat, weil Instanzen nur ueber create() entstehen.
     explicit DeviceExample(Client client) : client_(std::move(client))
     {
-        // ------------------------------------------------------------------
-        // 13. GERAETE-EVENTS — am besten VOR dem connect registrieren.
-        //
-        // Spontane Nachrichten des Geraets sind Domaenenobjekte, keine
-        // Logzeilen. Die Subscription-Tokens sind RAII: Destruktor = Abmelden.
-        // Callbacks laufen auf dem IO-Thread der Library -> kurz halten und
-        // KEINE blockierenden API-Aufrufe darin machen (dafuer gibt es die
-        // async_*-Varianten).
-        // ------------------------------------------------------------------
+        subscribe_events();
+    }
+
+    // 13. GERAETE-EVENTS — am besten VOR dem connect registrieren.
+    //
+    // Spontane Nachrichten des Geraets sind Domaenenobjekte, keine
+    // Logzeilen. Die Subscription-Tokens sind RAII: Destruktor = Abmelden.
+    // Callbacks laufen auf dem IO-Thread der Library -> kurz halten und
+    // KEINE blockierenden API-Aufrufe darin machen (dafuer gibt es die
+    // async_*-Varianten).
+    void subscribe_events()
+    {
         event_subscriptions_.push_back(client_.events().on_connection_state(
             [](const ConnectionStateChange& change) {
                 std::cout << "[event] Zustand: " << to_string(change.previous)
@@ -158,7 +168,8 @@ private:
             }));
     }
 
-    // -----------------------------------------------------------------------
+    // Baut die Verbindung auf und merkt sich die ConnectionInfo. false bei
+    // einem Verbindungsfehler — run() bricht dann mit Exit-Code 1 ab.
     bool connect()
     {
         std::cout << "\n=== 1. Verbinden ===\n";
@@ -178,7 +189,7 @@ private:
         return true;
     }
 
-    // -----------------------------------------------------------------------
+    // Gibt die beim connect() gemerkten Geraetedaten aus (kein Request).
     void show_connection_info()
     {
         std::cout << "\n=== 2. Geraeteinformationen (aus dem Handshake) ===\n";
@@ -194,7 +205,8 @@ private:
                   << " (kid=" << info_.auth_kid << ")\n";
     }
 
-    // -----------------------------------------------------------------------
+    // Liest einen Einzelwert und danach vier Werte in einem Request, jeweils
+    // ueber die generierten dp::-Konstanten mit festem C++-Typ.
     void read_single_and_multi()
     {
         std::cout << "\n=== 3. Typisiert lesen ===\n";
@@ -234,7 +246,8 @@ private:
         //   client_.datapoints().write(dp::Device_SW_Version, "fake");
     }
 
-    // -----------------------------------------------------------------------
+    // Liest ueber einen Namen als String (Laufzeit-API) und zeigt, dass ein
+    // unbekannter Name als Fehlercode zurueckkommt.
     void read_dynamic()
     {
         std::cout << "\n=== 3b. Dynamisch lesen (Laufzeitname) ===\n";
@@ -257,7 +270,21 @@ private:
                   << '\n';
     }
 
-    // -----------------------------------------------------------------------
+    // Eine Zeile der Datenpunkttabelle mit festen Spaltenbreiten.
+    static void print_table_row(std::string_view name, std::string_view type,
+                                std::string_view access,
+                                std::string_view persistence,
+                                std::string_view range, std::string_view value)
+    {
+        std::cout << "  " << std::left << std::setw(26) << name << ' '
+                  << std::setw(4) << type << ' ' << std::setw(2) << access << ' '
+                  << std::setw(8) << persistence << ' ' << std::setw(12) << range
+                  << ' ' << value << '\n';
+    }
+
+    // Gibt eine Tabelle aller Katalogpunkte mit Typ, Zugriff, Persistenz,
+    // Wertebereich und aktuellem Geraetewert aus; sensible Strings bleiben
+    // verdeckt, nicht gelieferte Punkte erscheinen als "(fehlt)".
     void list_all_datapoints()
     {
         std::cout << "\n=== 4. ALLE Datenpunkte (Katalog + Live-Werte) ===\n";
@@ -275,8 +302,7 @@ private:
         // Der GENERIERTE Katalog (catalog::all()) liefert zu jedem Punkt
         // Typ, Zugriff, Persistenz, Wertebereich und UI-Metadaten — die
         // eine Quelle der Wahrheit ist dp_list.def der Firmware.
-        std::printf("  %-26s %-4s %-2s %-8s %-12s %s\n", "Name", "Typ", "RW",
-                    "Persist", "Bereich", "Wert");
+        print_table_row("Name", "Typ", "RW", "Persist", "Bereich", "Wert");
         for (const auto& descriptor : catalog::all()) {
             const DatapointValue* value = all->find(descriptor.name);
 
@@ -297,21 +323,16 @@ private:
                                     : to_display_string(descriptor, *value);
             }
 
-            std::printf("  %-26.*s %-4.*s %-2.*s %-8.*s %-12s %s\n",
-                        int(descriptor.name.size()), descriptor.name.data(),
-                        int(to_string(descriptor.type).size()),
-                        to_string(descriptor.type).data(),
-                        int(to_string(descriptor.access).size()),
-                        to_string(descriptor.access).data(),
-                        int(to_string(descriptor.persistence).size()),
-                        to_string(descriptor.persistence).data(), range,
-                        display.c_str());
+            print_table_row(descriptor.name, to_string(descriptor.type),
+                            to_string(descriptor.access),
+                            to_string(descriptor.persistence), range, display);
         }
         std::cout << "  -> " << all->size() << " von " << kDatapointCount
                   << " Datenpunkten gelesen\n";
     }
 
-    // -----------------------------------------------------------------------
+    // Zeigt den Druck aus dem lokalen Cache samt Quelle und Qualitaet — der
+    // Wert stammt aus den Reads der vorherigen Abschnitte.
     void cache_example()
     {
         std::cout << "\n=== 5. Cache (nie Netzwerk) ===\n";
@@ -330,7 +351,8 @@ private:
         }
     }
 
-    // -----------------------------------------------------------------------
+    // Meldet zwei Change-Callbacks an, laesst den Poller 6 s laufen und gibt
+    // danach die Poll-Statistik aus. Blockiert fuer diese 6 s.
     void subscription_and_polling_example()
     {
         std::cout << "\n=== 6./7. Subscriptions + Polling (6 s) ===\n";
@@ -372,7 +394,9 @@ private:
         // Die Subscriptions enden hier automatisch (RAII).
     }
 
-    // -----------------------------------------------------------------------
+    // Schreibt drei unkritische Punkte (einzeln und als Batch), zeigt einen
+    // clientseitig abgefangenen ungueltigen Wert und stellt am Ende die
+    // vorher gesicherten Ausgangswerte wieder her.
     void write_examples()
     {
         std::cout << "\n=== 8. Schreiben (mit Baseline-Restore) ===\n";
@@ -443,7 +467,9 @@ private:
         }
     }
 
-    // -----------------------------------------------------------------------
+    // Stagt die vier Punkte der Druckkette, validiert sie lokal, zeigt eine
+    // erkannte Regelverletzung und committet. Die Ausgangswerte der Kette
+    // werden vorher gesichert und am Ende zurueckgeschrieben.
     void staging_commit_example()
     {
         std::cout << "\n=== 9./10. Staging/Commit + Cross-Field-Constraints ===\n";
@@ -491,7 +517,9 @@ private:
         (void)guard->restore();   // Ausgangswerte zurueck
     }
 
-    // -----------------------------------------------------------------------
+    // Sendet als einziges Kommando set_state(Auto) und unterscheidet dabei
+    // Transportfehler, applied und Ablehnung; alles Weitere steht nur als
+    // Kommentar da.
     void command_examples()
     {
         std::cout << "\n=== 11. Kommandos ===\n";
@@ -524,7 +552,9 @@ private:
         //   client_.maintenance().diagnostics().inject_watchdog_fault(5s);
     }
 
-    // -----------------------------------------------------------------------
+    // Liest eine gefilterte Log-Seite, das komplette Runtime-Log und das Log
+    // des vorherigen Boots — ausschliesslich lesend, nichts wird quittiert
+    // oder geloescht.
     void log_examples()
     {
         std::cout << "\n=== 12. Geraete-Logs ===\n";
@@ -563,7 +593,8 @@ private:
         // clear_runtime() (Log_Command=1, DESTRUKTIV — loescht das Log).
     }
 
-    // -----------------------------------------------------------------------
+    // Sendet einen rohen dp_read mit eigener Deadline und gibt danach die
+    // Zaehler des Dispatchers aus.
     void raw_and_metrics_example()
     {
         std::cout << "\n=== 14. Raw-Protokoll + Metriken ===\n";
@@ -589,7 +620,7 @@ private:
                   << '\n';
     }
 
-    // -----------------------------------------------------------------------
+    // Schliesst die Verbindung und gibt den Endzustand des Clients aus.
     void disconnect()
     {
         std::cout << "\n=== 15. Trennen ===\n";
@@ -600,19 +631,24 @@ private:
         std::cout << "  getrennt, Zustand: " << to_string(client_.state()) << '\n';
     }
 
+    // Der eine, langlebige Client dieser Geraeteverbindung.
     Client client_;
+    // Geraetedaten aus dem Handshake; gueltig nach erfolgreichem connect().
     ConnectionInfo info_{};
+    // Haelt die Event-Abos am Leben — sie enden mit dem Objekt.
     std::vector<Subscription> event_subscriptions_;
 };
 
 // ===========================================================================
 // main — Konfiguration laden und das Beispiel ausfuehren.
+// Exit-Code: 0 = Durchlauf beendet, 1 = Config, Setup oder Verbindung
+// fehlgeschlagen, 2 = falscher Aufruf.
 // ===========================================================================
 int main(int argc, char** argv)
 {
     if (argc < 2) {
         std::cerr << "usage: " << argv[0] << " <config.json>\n"
-                  << "  z. B. /app/config/client.fnt-000001.json\n";
+                  << "  z. B. /app/config/<geraet>.json\n";
         return 2;
     }
 
@@ -624,7 +660,7 @@ int main(int argc, char** argv)
         config = load_config(argv[1]);
     } catch (const std::exception& e) {
         std::cerr << "config: " << e.what() << '\n';
-        return 2;
+        return 1;
     }
     log::set_level(log::Level::Warn);   // Beispielausgabe soll dominieren
 

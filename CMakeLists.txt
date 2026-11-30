@@ -97,7 +97,7 @@ if(FOUNTAINER_BUILD_EXAMPLES)
 
     # Kommentiertes Lehrbeispiel (Klasse DeviceExample): die komplette API
     # von connect() bis disconnect() an einem echten Geraet.
-    add_executable(example_class src/Example.cpp)
+    add_executable(example_class examples/device_example.cpp)
     target_link_libraries(example_class PRIVATE fountainer_client)
 endif()
 
