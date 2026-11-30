@@ -1,4 +1,6 @@
-// Copyright (c) 2026 Melowsyne Unipessoal Lda, All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Melowsyne Unipessoal Lda
+// Author: Sascha G. Eurich <se@melowsyne.com>
 //
 // Fehlermodell des Frameworks (Konzept §19). Netzwerkfehler sind erwartbare
 // Laufzeitzustaende und werden als WERTE transportiert, nicht als Exceptions.
@@ -32,6 +34,9 @@ enum class ErrorDomain {
     Internal,
 };
 
+// Konkrete Fehlerursache; die Kommentare gruppieren nach typischer Domain.
+// Remote-Ablehnungen einzelner Writes/Commands erscheinen hier NICHT (siehe
+// oben) — RemoteRejected nutzen nur Operationen ohne eigenes Ergebnisobjekt.
 enum class ErrorCode {
     // Configuration
     MissingCredentials,
@@ -79,9 +84,15 @@ enum class ErrorCode {
     Internal,
 };
 
+// Stabiler snake_case-Name der Domain fuer Logs/CLI ("rate_limit").
 std::string_view to_string(ErrorDomain domain) noexcept;
+// Stabiler snake_case-Name des Codes ("request_timeout"). Zwei Codes weichen
+// vom Enumeratornamen ab: ReadOnlyDatapoint -> "read_only", ValueTooLong ->
+// "too_long".
 std::string_view to_string(ErrorCode code) noexcept;
 
+// Fehlerwert des Frameworks, transportiert in Result<T>. Reiner Wertetyp,
+// frei kopierbar; domain ist die grobe Klasse, code die konkrete Ursache.
 struct Error {
     ErrorDomain domain = ErrorDomain::Internal;
     ErrorCode code = ErrorCode::Internal;
@@ -95,21 +106,36 @@ struct Error {
     std::optional<std::string> datapoint;      // betroffener Datenpunkt
     std::optional<std::string> remote_detail;  // Wortlaut des Geraets
 
-    // Einzeiler fuer Logs/CLI: "timeout/request_timeout: dp_read (Fon_...)"
+    // Einzeiler fuer Logs/CLI:
+    //   "domain/code: message [op=dp_read] [dp=Fon_...] [remote=...]"
     std::string to_string() const;
 };
 
 // --- Fabriken fuer die haeufigen Faelle -------------------------------------
 
+// Allgemeine Fabrik. retryable wird aus der Domain abgeleitet: true fuer
+// Dns, Tcp, Timeout, Disconnected und RateLimit, sonst false.
 Error make_error(ErrorDomain domain, ErrorCode code, std::string message);
 
+// Domain Configuration (nicht retryable).
 Error config_error(ErrorCode code, std::string message);
+// Domain Validation (nicht retryable); ein nicht leerer datapoint landet in
+// Error::datapoint.
 Error validation_error(ErrorCode code, std::string message,
                        std::string datapoint = {});
+// Die drei folgenden Fabriken beschreiben das Ende eines offenen Requests
+// mit festem Meldungstext; operation landet in Error::operation.
+
+// Timeout/RequestTimeout: keine Antwort innerhalb der Frist (retryable).
 Error timeout_error(std::string operation);
+// Disconnected/Disconnected: Verbindung ging waehrend des Requests verloren
+// (retryable).
 Error disconnected_error(std::string operation);
+// Cancelled/Cancelled: Abbruch durch die Anwendung (nicht retryable).
 Error cancelled_error(std::string operation);
+// Domain Protocol (nicht retryable).
 Error protocol_error(ErrorCode code, std::string message);
+// Internal/Internal — Programmier- oder Verdrahtungsfehler (nicht retryable).
 Error internal_error(std::string message);
 
 }  // namespace fountainer
