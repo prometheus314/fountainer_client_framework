@@ -47,9 +47,6 @@ venv/
 *.swo
 *~
 
-# Claude Code (lokale Einstellungen)
-.claude/settings.local.json
-
 # Logs & Temporaeres
 *.log
 core
