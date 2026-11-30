@@ -1,5 +1,5 @@
 {
-  "_comment": "Devkit FNT-000001 \u2014 Rolle 'commander' (Testkampagne). DHCP-IP vor Nutzung pruefen; NIE 192.168.1.51.",
+  "_comment": "Devkit esp32-441bf6cef784 (FNT-000002) \u2014 Rolle 'commander' (Testkampagne). DHCP-IP vor Nutzung pruefen; NIE 192.168.1.51.",
   "device": {
     "host": "192.168.1.101",
     "port": 4443,
@@ -24,10 +24,10 @@
     "level": "info"
   },
   "fountain": {
-    "device_id": "fnt-000001",
-    "serial": "00464E5400000001",
+    "device_id": "esp32-441bf6cef784",
+    "serial": "00464E5400000002",
     "kid": "1",
-    "hmac_key_file": "/secrets/FNT-000001/hmac.key",
+    "hmac_key_file": "/secrets/FNT-000002/hmac.key",
     "handshake_timeout_s": 15,
     "loop": true,
     "sequence": [

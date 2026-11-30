@@ -57,7 +57,7 @@ services:
       - ../DO_NOT_COMMIT/CA:/certs:ro
       - ../DO_NOT_COMMIT/production_secrets:/secrets:ro
     environment:
-      CLIENT_CONFIG: /app/config/fnt-000001.reader.json
+      CLIENT_CONFIG: /app/config/esp32-441bf6cef784.reader.json
     entrypoint: ["bash", "docker/entrypoint.sh"]
     command: ["runonly", "script"]
     stop_signal: SIGINT
@@ -68,19 +68,19 @@ services:
     <<: *fnt_campaign_client
     container_name: fnt_client_writer
     environment:
-      CLIENT_CONFIG: /app/config/fnt-000001.writer.json
+      CLIENT_CONFIG: /app/config/esp32-441bf6cef784.writer.json
 
   client_logger:
     <<: *fnt_campaign_client
     container_name: fnt_client_logger
     environment:
-      CLIENT_CONFIG: /app/config/fnt-000001.logger.json
+      CLIENT_CONFIG: /app/config/esp32-441bf6cef784.logger.json
 
   client_commander:
     <<: *fnt_campaign_client
     container_name: fnt_client_commander
     environment:
-      CLIENT_CONFIG: /app/config/fnt-000001.commander.json
+      CLIENT_CONFIG: /app/config/esp32-441bf6cef784.commander.json
 
 volumes:
   fcf_build:

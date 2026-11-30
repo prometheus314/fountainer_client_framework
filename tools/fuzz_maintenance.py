@@ -6,7 +6,7 @@
 Server eines Devkits (Port 4443). Baut auf fountain_proto (DeviceSession) auf,
 also der Fountain-SERVER-Rolle, genau wie local_maintenance_client.py.
 
-HARTE SICHERHEITSSPERRE: laeuft NUR gegen device_id 'fnt-000001' und NIE gegen
+HARTE SICHERHEITSSPERRE: laeuft NUR gegen device_id 'esp32-441bf6cef784' und NIE gegen
 192.168.1.51 (Produktionspumpe). Bei Verstoss sofortiger Abbruch.
 
 Phasen (Subkommandos):
@@ -49,7 +49,7 @@ CA = SERVER.parent / "DO_NOT_COMMIT" / "CA"
 # Sicherheitssperre: diese Hosts werden nie angesprochen, und nur diese
 # device_id ist als Ziel zugelassen (Pruefung in main()).
 FORBIDDEN_HOSTS = {"192.168.1.51"}
-ALLOWED_DEVICE = "fnt-000001"
+ALLOWED_DEVICE = "esp32-441bf6cef784"
 
 # RW-Datenpunkte: Typ + (min, max, constraint-sicherer Gueltigwert). Der
 # Gueltigwert respektiert die Cross-Field-Constraints des Geraets (Min<Max
