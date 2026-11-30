@@ -1,4 +1,6 @@
-// Copyright (c) 2026 Melowsyne Unipessoal Lda, All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Melowsyne Unipessoal Lda
+// Author: Sascha G. Eurich <se@melowsyne.com>
 //
 // Batch-Write (Konzept §11.3). Entspricht der atomaren Semantik von
 // dp_write_batch() der Firmware: ENTWEDER alle Punkte werden angewandt ODER
@@ -13,6 +15,9 @@
 
 namespace fountainer {
 
+// Sammlung geplanter Schreibwerte (Wire-Name -> Wert, je Punkt ein Wert;
+// erneutes set() ersetzt). Reiner Wertetyp ohne Netzwerkzugriff — gesendet
+// wird ueber DatapointManager::write()/async_write().
 class DatapointWriteSet {
 public:
     // Typisiert: nur schreibbare Datenpunkte, Werttyp wird erzwungen.
@@ -26,12 +31,18 @@ public:
     }
 
     // Dynamisch (Tools/GUI): validiert Name, Schreibbarkeit und Typ.
+    // Fehler: UnknownDatapoint, ReadOnlyDatapoint, TypeMismatch; das Set
+    // bleibt dann unveraendert. Wertebereiche prueft erst validate().
     Status set(std::string_view name, DatapointValue value);
 
+    // true, wenn kein Datenpunkt vorgemerkt ist.
     [[nodiscard]] bool empty() const noexcept { return values_.empty(); }
+    // Anzahl der vorgemerkten Datenpunkte.
     [[nodiscard]] std::size_t size() const noexcept { return values_.size(); }
+    // Entfernt alle vorgemerkten Werte.
     void clear() { values_.clear(); }
 
+    // Vorgemerkte Werte, nach Wire-Namen sortiert.
     [[nodiscard]] const std::map<std::string, DatapointValue>& values() const noexcept
     {
         return values_;
@@ -39,6 +50,8 @@ public:
 
     // Alle Werte gegen die Katalog-Constraints pruefen (Typ, min/max,
     // Stringlaenge). Erster Fehler gewinnt.
+    // Ein leeres Set ist ebenfalls ein Fehler (EmptySelection). Cross-
+    // Field-Regeln prueft check_cross_constraints(), nicht diese Methode.
     [[nodiscard]] Status validate() const;
 
 private:

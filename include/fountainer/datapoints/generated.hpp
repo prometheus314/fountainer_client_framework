@@ -1,5 +1,8 @@
-// Copyright (c) 2026 Melowsyne Unipessoal Lda, All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Melowsyne Unipessoal Lda
+// Author: Sascha G. Eurich <se@melowsyne.com>
 //
+// Generierter Datenpunktkatalog (IDs, Deskriptortabelle, typisierte dp::-Konstanten).
 // GENERIERT — NICHT VON HAND AENDERN.
 // Quelle:  dp_list.def
 // Overlay: tools/client_poll_policy.json (Client-Poll-Policy)
@@ -18,8 +21,8 @@ namespace fountainer {
 
 // Aendert sich, sobald ein Datenpunkt hinzukommt, verschwindet oder
 // seinen Typ/Zugriff/Wertebereich aendert (UI-Annotationen zaehlen nicht).
-inline constexpr std::string_view kDatapointSchemaHash = "0ed6ba7b78bf343a720ff33e23b02196";
-inline constexpr std::size_t kDatapointCount = 126;
+inline constexpr std::string_view kDatapointSchemaHash = "3075359ad7dc71da02c5ee0964448364";
+inline constexpr std::size_t kDatapointCount = 141;
 
 inline constexpr double kDatapointUnbounded =
     std::numeric_limits<double>::quiet_NaN();
@@ -154,6 +157,21 @@ enum class DatapointId : std::uint16_t {
     System_WD_Last_Channel = 123,
     System_WD_Last_Checkpoint = 124,
     System_WD_Reboot_Count = 125,
+    Script_Command = 126,
+    Script_State = 127,
+    Script_Size = 128,
+    Script_CRC = 129,
+    Script_Error = 130,
+    Script_Autostart = 131,
+    Web_Enabled = 132,
+    Web_User = 133,
+    Web_Password = 134,
+    Web_Auth_Failures = 135,
+    Script_Tick_Count = 136,
+    Script_Tick_Max_Ms = 137,
+    Script_Mem_Free = 138,
+    Script_Mem_Min_Free = 139,
+    Script_Stack_Free = 140,
 };
 
 inline constexpr std::array<DatapointDescriptor, kDatapointCount>
@@ -410,6 +428,36 @@ inline constexpr std::array<DatapointDescriptor, kDatapointCount>
         {124, "System_WD_Last_Checkpoint", DatapointType::U16, Access::ReadOnly, Persistence::Volatile, 0, 0.0, kDatapointUnbounded, kDatapointUnbounded, {"", -1, 0.0, "", ""}, PollClass::Status},
         // [125] System_WD_Reboot_Count
         {125, "System_WD_Reboot_Count", DatapointType::U8, Access::ReadOnly, Persistence::Volatile, 0, 0.0, kDatapointUnbounded, kDatapointUnbounded, {"", -1, 0.0, "", ""}, PollClass::Status},
+        // [126] Script_Command
+        {126, "Script_Command", DatapointType::U8, Access::ReadWrite, Persistence::Volatile, 0, 0.0, 0.0, 4.0, {"", -1, 0.0, "", ""}, PollClass::Disabled},
+        // [127] Script_State
+        {127, "Script_State", DatapointType::Enum, Access::ReadOnly, Persistence::Volatile, 0, 0.0, kDatapointUnbounded, kDatapointUnbounded, {"", -1, 0.0, "script", ""}, PollClass::Status},
+        // [128] Script_Size
+        {128, "Script_Size", DatapointType::U16, Access::ReadOnly, Persistence::Volatile, 0, 0.0, kDatapointUnbounded, kDatapointUnbounded, {"B", -1, 0.0, "", ""}, PollClass::Status},
+        // [129] Script_CRC
+        {129, "Script_CRC", DatapointType::U32, Access::ReadOnly, Persistence::Volatile, 0, 0.0, kDatapointUnbounded, kDatapointUnbounded, {"", -1, 0.0, "", ""}, PollClass::Status},
+        // [130] Script_Error
+        {130, "Script_Error", DatapointType::Str, Access::ReadOnly, Persistence::Volatile, 0, 0.0, kDatapointUnbounded, kDatapointUnbounded, {"", -1, 0.0, "", ""}, PollClass::Status},
+        // [131] Script_Autostart
+        {131, "Script_Autostart", DatapointType::Bool, Access::ReadWrite, Persistence::Nvs, 701, 0.0, kDatapointUnbounded, kDatapointUnbounded, {"", -1, 0.0, "onoff", ""}, PollClass::Config},
+        // [132] Web_Enabled
+        {132, "Web_Enabled", DatapointType::Bool, Access::ReadWrite, Persistence::Nvs, 710, 1.0, kDatapointUnbounded, kDatapointUnbounded, {"", -1, 0.0, "onoff", ""}, PollClass::Config},
+        // [133] Web_User
+        {133, "Web_User", DatapointType::Str, Access::ReadWrite, Persistence::Nvs, 711, 0.0, kDatapointUnbounded, kDatapointUnbounded, {"", -1, 0.0, "", ""}, PollClass::Config},
+        // [134] Web_Password
+        {134, "Web_Password", DatapointType::Str, Access::ReadWrite, Persistence::Nvs, 712, 0.0, kDatapointUnbounded, kDatapointUnbounded, {"", -1, 0.0, "", ""}, PollClass::Disabled},
+        // [135] Web_Auth_Failures
+        {135, "Web_Auth_Failures", DatapointType::U32, Access::ReadOnly, Persistence::Volatile, 0, 0.0, kDatapointUnbounded, kDatapointUnbounded, {"", -1, 0.0, "", ""}, PollClass::Status},
+        // [136] Script_Tick_Count
+        {136, "Script_Tick_Count", DatapointType::U32, Access::ReadOnly, Persistence::Volatile, 0, 0.0, kDatapointUnbounded, kDatapointUnbounded, {"", -1, 0.0, "", ""}, PollClass::Status},
+        // [137] Script_Tick_Max_Ms
+        {137, "Script_Tick_Max_Ms", DatapointType::U16, Access::ReadOnly, Persistence::Volatile, 0, 0.0, kDatapointUnbounded, kDatapointUnbounded, {"ms", -1, 0.0, "", ""}, PollClass::Status},
+        // [138] Script_Mem_Free
+        {138, "Script_Mem_Free", DatapointType::U32, Access::ReadOnly, Persistence::Volatile, 0, 0.0, kDatapointUnbounded, kDatapointUnbounded, {"B", -1, 0.0, "", ""}, PollClass::Status},
+        // [139] Script_Mem_Min_Free
+        {139, "Script_Mem_Min_Free", DatapointType::U32, Access::ReadOnly, Persistence::Volatile, 0, 0.0, kDatapointUnbounded, kDatapointUnbounded, {"B", -1, 0.0, "", ""}, PollClass::Status},
+        // [140] Script_Stack_Free
+        {140, "Script_Stack_Free", DatapointType::U32, Access::ReadOnly, Persistence::Volatile, 0, 0.0, kDatapointUnbounded, kDatapointUnbounded, {"B", -1, 0.0, "", ""}, PollClass::Status},
     }};
 
 template <typename T, Access A, Persistence P>
@@ -675,6 +723,36 @@ inline constexpr Datapoint<std::uint16_t, Access::ReadOnly, Persistence::Volatil
     System_WD_Last_Checkpoint{124, "System_WD_Last_Checkpoint"};
 inline constexpr Datapoint<std::uint8_t, Access::ReadOnly, Persistence::Volatile>
     System_WD_Reboot_Count{125, "System_WD_Reboot_Count"};
+inline constexpr Datapoint<std::uint8_t, Access::ReadWrite, Persistence::Volatile>
+    Script_Command{126, "Script_Command"};
+inline constexpr Datapoint<std::uint8_t, Access::ReadOnly, Persistence::Volatile>
+    Script_State{127, "Script_State"};
+inline constexpr Datapoint<std::uint16_t, Access::ReadOnly, Persistence::Volatile>
+    Script_Size{128, "Script_Size"};
+inline constexpr Datapoint<std::uint32_t, Access::ReadOnly, Persistence::Volatile>
+    Script_CRC{129, "Script_CRC"};
+inline constexpr Datapoint<std::string, Access::ReadOnly, Persistence::Volatile>
+    Script_Error{130, "Script_Error"};
+inline constexpr Datapoint<bool, Access::ReadWrite, Persistence::Nvs>
+    Script_Autostart{131, "Script_Autostart"};
+inline constexpr Datapoint<bool, Access::ReadWrite, Persistence::Nvs>
+    Web_Enabled{132, "Web_Enabled"};
+inline constexpr Datapoint<std::string, Access::ReadWrite, Persistence::Nvs>
+    Web_User{133, "Web_User"};
+inline constexpr Datapoint<std::string, Access::ReadWrite, Persistence::Nvs>
+    Web_Password{134, "Web_Password"};
+inline constexpr Datapoint<std::uint32_t, Access::ReadOnly, Persistence::Volatile>
+    Web_Auth_Failures{135, "Web_Auth_Failures"};
+inline constexpr Datapoint<std::uint32_t, Access::ReadOnly, Persistence::Volatile>
+    Script_Tick_Count{136, "Script_Tick_Count"};
+inline constexpr Datapoint<std::uint16_t, Access::ReadOnly, Persistence::Volatile>
+    Script_Tick_Max_Ms{137, "Script_Tick_Max_Ms"};
+inline constexpr Datapoint<std::uint32_t, Access::ReadOnly, Persistence::Volatile>
+    Script_Mem_Free{138, "Script_Mem_Free"};
+inline constexpr Datapoint<std::uint32_t, Access::ReadOnly, Persistence::Volatile>
+    Script_Mem_Min_Free{139, "Script_Mem_Min_Free"};
+inline constexpr Datapoint<std::uint32_t, Access::ReadOnly, Persistence::Volatile>
+    Script_Stack_Free{140, "Script_Stack_Free"};
 
 }  // namespace dp
 

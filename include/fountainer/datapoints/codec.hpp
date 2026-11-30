@@ -1,4 +1,6 @@
-// Copyright (c) 2026 Melowsyne Unipessoal Lda, All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Melowsyne Unipessoal Lda
+// Author: Sascha G. Eurich <se@melowsyne.com>
 //
 // Umsetzung zwischen Wire-JSON und typisierten Datenpunktwerten.
 // Der Codec ist die EINZIGE Stelle, die den Wire-Vertrag kennt:
@@ -30,12 +32,16 @@ using DatapointValue = std::variant<bool, std::uint8_t, std::uint16_t,
                                     std::int16_t, std::int32_t, float,
                                     std::string>;
 
+// Wert als double (bool wird zu 0/1); Strings haben keinen Zahlenwert.
+[[nodiscard]] std::optional<double> numeric_of(const DatapointValue& value);
+
 // Welche Variante gehoert laut Deskriptor zu diesem Datenpunkt?
 [[nodiscard]] std::size_t value_index_for(DatapointType type) noexcept;
 
 // Wire-JSON -> Wert. Fehler: TypeMismatch (falsche JSON-Art oder unparsbarer
-// U64-String).  Bereichsgrenzen werden hier NICHT geprueft — gelesene Werte
-// duerfen ausserhalb liegen (z. B. nach Firmware-Update).
+// U64-String), OutOfRange (Zahl passt nicht in den Wire-Typ, z. B. 300 in
+// U8). Die Katalog-Grenzen min/max werden hier NICHT geprueft — gelesene
+// Werte duerfen ausserhalb liegen (z. B. nach Firmware-Update).
 [[nodiscard]] Result<DatapointValue> value_from_json(
     const DatapointDescriptor& descriptor, const nlohmann::json& json);
 

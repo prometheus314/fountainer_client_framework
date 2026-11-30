@@ -1,4 +1,6 @@
-// Copyright (c) 2026 Melowsyne Unipessoal Lda, All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Melowsyne Unipessoal Lda
+// Author: Sascha G. Eurich <se@melowsyne.com>
 //
 // Datenpunkt-Kerntypen (Konzept §10). Der KATALOG selbst wird aus der
 // Firmware-Quelle dp_list.def generiert (datapoints/generated.hpp) — hier
@@ -17,12 +19,19 @@
 
 namespace fountainer {
 
+// Wire-Typ eines Datenpunkts laut dp_list.def. Enum wird wie U8 uebertragen
+// und als std::uint8_t gefuehrt.
 enum class DatapointType : std::uint8_t {
     Bool, U8, U16, U32, U64, I8, I16, I32, F32, Enum, Str,
 };
 
+// Zugriffsrichtung aus Sicht des Clients (RO/RW/WO laut dp_list.def).
+// WriteOnly-Punkte lassen sich nicht lesen, pollen oder abonnieren.
 enum class Access : std::uint8_t { ReadOnly, ReadWrite, WriteOnly };
 
+// Speicherklasse laut dp_list.def (VOLATILE/NVS/STATIC). Nur Nvs-Punkte
+// tragen eine nvs_id; ein dp_read mit leerer Namensliste liefert lokal nur
+// die Volatile-Punkte.
 enum class Persistence : std::uint8_t { Volatile, Nvs, Static };
 
 // CLIENT-Policy, keine Firmware-Semantik (Konzept §13.3). Quelle:
@@ -34,9 +43,14 @@ enum class Persistence : std::uint8_t { Volatile, Nvs, Static };
 enum class PollClass : std::uint8_t { Realtime, Status, Config, OnConnect, Disabled };
 #pragma GCC diagnostic pop
 
+// Namen fuer Anzeige/Logs ("?" bei einem Wert ausserhalb des Enums).
+// Wire-Typ in der Schreibweise der dp_list.def: "BOOL".."STR".
 std::string_view to_string(DatapointType type) noexcept;
+// Zugriffsart als "RO"/"RW"/"WO".
 std::string_view to_string(Access access) noexcept;
+// Persistenzklasse als "VOLATILE"/"NVS"/"STATIC".
 std::string_view to_string(Persistence persistence) noexcept;
+// Poll-Klasse in der Schreibweise des Enumerators ("Realtime", ...).
 std::string_view to_string(PollClass poll_class) noexcept;
 
 // Maximale Nutzlaenge eines STR-Datenpunkts. Die Firmware reserviert
@@ -68,14 +82,18 @@ struct DatapointDescriptor {
     DatapointMetadata metadata;
     PollClass poll_class;
 
+    // true fuer RW und WO.
     [[nodiscard]] constexpr bool writable() const noexcept
     {
         return access == Access::ReadWrite || access == Access::WriteOnly;
     }
+    // true fuer RO und RW.
     [[nodiscard]] constexpr bool readable() const noexcept
     {
         return access != Access::WriteOnly;
     }
+    // true fuer alle Typen ausser Bool, Str und U64; nur fuer numerische
+    // Punkte prueft validate() die Grenzen min/max.
     [[nodiscard]] constexpr bool numeric() const noexcept
     {
         return type != DatapointType::Bool && type != DatapointType::Str &&
@@ -96,6 +114,8 @@ struct Datapoint {
     std::uint16_t index;
     std::string_view name;
 
+    // Eintrag der generierten Deskriptortabelle zu diesem Index (definiert
+    // in generated.hpp).
     [[nodiscard]] constexpr const DatapointDescriptor& descriptor() const noexcept;
 };
 
@@ -106,11 +126,15 @@ concept AnyDatapoint = requires {
     { DP::access } -> std::convertible_to<Access>;
 };
 
+// Datenpunkt-Konstante mit Access RW oder WO — Voraussetzung fuer
+// write()/stage()/DatapointWriteSet::set().
 template <typename DP>
 concept WritableDatapoint =
     AnyDatapoint<DP> &&
     (DP::access == Access::ReadWrite || DP::access == Access::WriteOnly);
 
+// Datenpunkt-Konstante mit Access RO oder RW — Voraussetzung fuer
+// read()/cached()/subscribe() und den Poller.
 template <typename DP>
 concept ReadableDatapoint = AnyDatapoint<DP> && (DP::access != Access::WriteOnly);
 
@@ -131,6 +155,7 @@ template <> struct datapoint_value_type<DatapointType::F32>  { using type = floa
 template <> struct datapoint_value_type<DatapointType::Enum> { using type = std::uint8_t; };
 template <> struct datapoint_value_type<DatapointType::Str>  { using type = std::string; };
 
+// Kurzform: datapoint_value_type_t<DatapointType::F32> ist float.
 template <DatapointType Type>
 using datapoint_value_type_t = typename datapoint_value_type<Type>::type;
 

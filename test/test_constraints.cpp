@@ -1,4 +1,6 @@
-// Copyright (c) 2026 Melowsyne Unipessoal Lda, All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Melowsyne Unipessoal Lda
+// Author: Sascha G. Eurich <se@melowsyne.com>
 //
 // Cross-Field-Constraints (Spiegel von dp_constraints_ok der Firmware):
 // jede Regel einzeln mit Grenzwerten, Feldzuordnung, Fallback-Lookup und
@@ -12,8 +14,12 @@ using namespace fountainer;
 
 namespace {
 
+// Bekannte Operanden einer Pruefung: Datenpunktname -> numerischer Wert.
+// Alles, was hier fehlt, gilt fuer die Regeln als unbekannt.
 using Values = std::map<std::string, double>;
 
+// Ruft die Lookup-Variante von check_cross_constraints mit `values` als
+// einziger Wertequelle auf.
 Status check(const Values& values)
 {
     return check_cross_constraints([&](std::string_view name) -> std::optional<double> {
@@ -23,6 +29,8 @@ Status check(const Values& values)
     });
 }
 
+// Name des Datenpunkts, an dem die erste verletzte Regel gemeldet wird;
+// "" wenn alle Regeln erfuellt sind, "?" wenn der Fehler kein Feld nennt.
 std::string violating_field(const Values& values)
 {
     auto status = check(values);
@@ -32,15 +40,22 @@ std::string violating_field(const Values& values)
 
 }  // namespace
 
+// Druckkette Alert_Low < Min < Max < Alert_High, jedes Glied einzeln: echt
+// kleiner ist gueltig, Gleichheit und Vertauschung sind Verletzungen. Dabei
+// wird geprueft, welchem Feld der Fehler zugeordnet wird (Min/Max -> Max,
+// Max/Alert_High -> Alert_High, Alert_Low/Min -> Alert_Low).
 TEST_CASE("pressure chain: strict ordering, equality is a violation")
 {
+    // Glied Min < Max.
     CHECK(check({{"Fon_Min_Pressure", 2.0}, {"Fon_Max_Pressure", 3.5}}));
     CHECK(violating_field({{"Fon_Min_Pressure", 3.5}, {"Fon_Max_Pressure", 3.5}}) == "Fon_Max_Pressure");
     CHECK(violating_field({{"Fon_Min_Pressure", 3.6}, {"Fon_Max_Pressure", 3.5}}) == "Fon_Max_Pressure");
 
+    // Glied Max < Alert_High.
     CHECK(check({{"Fon_Max_Pressure", 3.5}, {"Fon_Alert_High_Pressure", 4.5}}));
     CHECK(violating_field({{"Fon_Max_Pressure", 4.5}, {"Fon_Alert_High_Pressure", 4.5}}) == "Fon_Alert_High_Pressure");
 
+    // Glied Alert_Low < Min.
     CHECK(check({{"Fon_Alert_Low_Pressure", 0.3}, {"Fon_Min_Pressure", 2.0}}));
     CHECK(violating_field({{"Fon_Alert_Low_Pressure", 2.0}, {"Fon_Min_Pressure", 2.0}}) == "Fon_Alert_Low_Pressure");
 
@@ -49,16 +64,24 @@ TEST_CASE("pressure chain: strict ordering, equality is a violation")
                            {"Fon_Max_Pressure", 3.5}, {"Fon_Alert_High_Pressure", 3.0}}) == "Fon_Alert_High_Pressure");
 }
 
+// Laufzeitregeln der Pumpe an ihren Grenzwerten: Max_On_Time muss
+// mindestens 10 sein (10 ok, 9.999 nicht), Min_On_Time und
+// Dry_Run_Detect_Time muessen echt kleiner als Max_On_Time sein (Gleichheit
+// verletzt). Die Verletzung wird jeweils am abhaengigen Feld gemeldet; ist
+// Max_On_Time selbst zu klein, hat dessen Regel Vorrang.
 TEST_CASE("runtime rules: Max_On >= 10, Min_On < Max_On, Dry_Run_Detect < Max_On")
 {
+    // Untergrenze von Max_On_Time.
     CHECK(check({{"Fon_Max_On_Time", 10.0}}));
     CHECK(violating_field({{"Fon_Max_On_Time", 9.999}}) == "Fon_Max_On_Time");
     CHECK(violating_field({{"Fon_Max_On_Time", 0.0}}) == "Fon_Max_On_Time");
 
+    // Min_On_Time < Max_On_Time.
     CHECK(check({{"Fon_Min_On_Time", 30.0}, {"Fon_Max_On_Time", 300.0}}));
     CHECK(violating_field({{"Fon_Min_On_Time", 300.0}, {"Fon_Max_On_Time", 300.0}}) == "Fon_Min_On_Time");
     CHECK(violating_field({{"Fon_Min_On_Time", 301.0}, {"Fon_Max_On_Time", 300.0}}) == "Fon_Min_On_Time");
 
+    // Dry_Run_Detect_Time < Max_On_Time.
     CHECK(check({{"Fon_Dry_Run_Detect_Time", 30.0}, {"Fon_Max_On_Time", 300.0}}));
     CHECK(violating_field({{"Fon_Dry_Run_Detect_Time", 300.0}, {"Fon_Max_On_Time", 300.0}}) == "Fon_Dry_Run_Detect_Time");
 
@@ -66,6 +89,9 @@ TEST_CASE("runtime rules: Max_On >= 10, Min_On < Max_On, Dry_Run_Detect < Max_On
     CHECK(violating_field({{"Fon_Min_On_Time", 5.0}, {"Fon_Max_On_Time", 5.0}}) == "Fon_Max_On_Time");
 }
 
+// Fon_Report_Interval muss im Bereich 1..3600 liegen, beide Grenzen
+// eingeschlossen: 1 und 3600 sind gueltig, 0 und 3601 werden am Feld selbst
+// als Verletzung gemeldet.
 TEST_CASE("report interval 1..3600 inclusive")
 {
     CHECK(check({{"Fon_Report_Interval", 1.0}}));
@@ -74,6 +100,10 @@ TEST_CASE("report interval 1..3600 inclusive")
     CHECK(violating_field({{"Fon_Report_Interval", 3601.0}}) == "Fon_Report_Interval");
 }
 
+// Eine Regel greift nur, wenn alle ihre Operanden bekannt sind. Ein leerer
+// Lookup, ein einzelner Wert ohne seinen Gegenspieler (auch ein fuer sich
+// unplausibler) und voellig fremde Namen duerfen deshalb keine Verletzung
+// ausloesen; die endgueltige Pruefung bleibt der Firmware ueberlassen.
 TEST_CASE("unknown operands skip the rule; empty lookup passes")
 {
     CHECK(check({}));
@@ -83,6 +113,9 @@ TEST_CASE("unknown operands skip the rule; empty lookup passes")
     CHECK(check({{"Something_Else", 1.0}}));
 }
 
+// Aufbau des Fehlers bei einer Regelverletzung (Min 5.0 > Max 1.0): Domaene
+// Validation, Code ConstraintViolation und eine Meldung, die die verletzte
+// Regel im Klartext nennt.
 TEST_CASE("violations carry ConstraintViolation and a readable rule text")
 {
     auto status = check({{"Fon_Min_Pressure", 5.0}, {"Fon_Max_Pressure", 1.0}});
@@ -92,6 +125,11 @@ TEST_CASE("violations carry ConstraintViolation and a readable rule text")
     CHECK(status.error().message.find("Fon_Min_Pressure must be < Fon_Max_Pressure") != std::string::npos);
 }
 
+// Variante mit WriteSet + Fallback: fuer jedes Feld gilt zuerst der geplante
+// Wert, nur fehlende Felder kommen aus dem Fallback. Ein geplantes Max von
+// 1.5 kollidiert daher mit dem Fallback-Min 2.0, obwohl der Fallback auch
+// ein passendes Max 3.5 anbieten wuerde. Ohne Fallback fehlt der Operand und
+// die Regel entfaellt; String-Werte im Set gelten nicht als Operanden.
 TEST_CASE("write-set overload prefers planned values and falls back per field")
 {
     DatapointWriteSet planned;
@@ -115,16 +153,25 @@ TEST_CASE("write-set overload prefers planned values and falls back per field")
     CHECK(check_cross_constraints(text, nullptr));
 }
 
+// validate_staged() des Managers prueft gestagte Werte zuerst einzeln gegen
+// ihre Kataloggrenzen und dann gegen die Cross-Field-Regeln, wobei nicht
+// gestagte Operanden aus dem Cache kommen. Durchgespielt werden: gueltig
+// gegen den Cache, Verletzung gegen den Cache (zwei Regeln), Einzelwert
+// ausserhalb des Bereichs, gestagte Werte ueberstimmen den Cache, und das
+// leere Staging.
 TEST_CASE("manager validate_staged combines range check and cross constraints with the cache")
 {
     DatapointManager manager;
+    // Cache mit einem gueltigen Ausgangszustand vorbelegen.
     manager.ingest_report({{"Fon_Max_On_Time", 300}, {"Fon_Min_Pressure", 2.0}, {"Fon_Max_Pressure", 3.5},
                            {"Fon_Alert_High_Pressure", 4.5}, {"Fon_Alert_Low_Pressure", 0.3}},
                           DatapointSource::ExplicitRead, std::nullopt);
 
+    // Min_On 299 < gecachtes Max_On 300: gueltig.
     REQUIRE(manager.stage(dp::Fon_Min_On_Time, std::uint16_t{299}));
     CHECK(manager.validate_staged());
 
+    // Min_On 300 == gecachtes Max_On 300: Verletzung am gestagten Feld.
     manager.discard_staged();
     REQUIRE(manager.stage(dp::Fon_Min_On_Time, std::uint16_t{300}));
     auto against_cache = manager.validate_staged();
@@ -132,10 +179,12 @@ TEST_CASE("manager validate_staged combines range check and cross constraints wi
     CHECK(against_cache.error().code == ErrorCode::ConstraintViolation);
     CHECK(against_cache.error().datapoint == "Fon_Min_On_Time");
 
+    // Der Fehler kann auch an einem nur gecachten Feld gemeldet werden.
     manager.discard_staged();
     REQUIRE(manager.stage(dp::Fon_Max_Pressure, 4.5f));   // == Alert_High im Cache
     CHECK(manager.validate_staged().error().datapoint == "Fon_Alert_High_Pressure");
 
+    // Die Einzelwertpruefung laeuft vor den Cross-Field-Regeln.
     manager.discard_staged();
     REQUIRE(manager.stage(dp::Fon_Max_Pressure, 50.0f));  // Einzelwert ausserhalb 0..10
     CHECK(manager.validate_staged().error().code == ErrorCode::OutOfRange);

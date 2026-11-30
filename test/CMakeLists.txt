@@ -11,7 +11,6 @@ add_executable(
     test_canonical.cpp
     test_auth.cpp
     test_envelope.cpp
-    test_datapoints.cpp
     test_dispatcher.cpp
     test_controller_session.cpp
     test_manager_poller.cpp
@@ -27,6 +26,7 @@ add_executable(
     test_session_errors.cpp
     test_catalog.cpp
     test_core_api.cpp
+    test_datapoint_api.cpp
 )
 
 # Drift-Test gegen die Firmware-Quelle, wenn der Checkout daneben liegt

@@ -1,4 +1,6 @@
-// Copyright (c) 2026 Melowsyne Unipessoal Lda, All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Melowsyne Unipessoal Lda
+// Author: Sascha G. Eurich <se@melowsyne.com>
 //
 // Cross-Field-Constraints — SPIEGEL von dp_constraints_ok() der Firmware
 // (datapoints.c §9, Spec §11.2). Reine Vorvalidierung fuer schnelles

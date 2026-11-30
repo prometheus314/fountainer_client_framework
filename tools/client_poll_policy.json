@@ -5,15 +5,10 @@
     "einen Wert nachlaedt; niemals die Protokoll- oder Geraetesemantik.",
     "Realtime = 1 s, Status = 5 s, Config = 60 s, OnConnect = einmal nach",
     "Fountain-RUNNING, Disabled = nie automatisch (nur explizites read()).",
-    "Network_Password/Backup_Password sind Disabled, weil sie sensibel sind;",
-    "Network_Save/Log_Command sind Kommando-Datenpunkte und werden nie gepollt."
+    "Network_Password/Backup_Password/Web_Password sind Disabled, weil sie sensibel sind;",
+    "Network_Save/Log_Command/Script_Command sind Kommando-Datenpunkte und werden nie gepollt."
   ],
   "default": "Status",
-  "class_intervals_ms": {
-    "Realtime": 1000,
-    "Status": 5000,
-    "Config": 60000
-  },
   "datapoints": {
     "Device_Serial_Number": "OnConnect",
     "Device_HW_Version": "OnConnect",
@@ -118,6 +113,21 @@
     "Log_Command": "Disabled",
     "System_WD_Last_Channel": "Status",
     "System_WD_Last_Checkpoint": "Status",
-    "System_WD_Reboot_Count": "Status"
+    "System_WD_Reboot_Count": "Status",
+    "Script_Command": "Disabled",
+    "Script_State": "Status",
+    "Script_Size": "Status",
+    "Script_CRC": "Status",
+    "Script_Error": "Status",
+    "Script_Autostart": "Config",
+    "Web_Enabled": "Config",
+    "Web_User": "Config",
+    "Web_Password": "Disabled",
+    "Web_Auth_Failures": "Status",
+    "Script_Tick_Count": "Status",
+    "Script_Tick_Max_Ms": "Status",
+    "Script_Mem_Free": "Status",
+    "Script_Mem_Min_Free": "Status",
+    "Script_Stack_Free": "Status"
   }
 }
