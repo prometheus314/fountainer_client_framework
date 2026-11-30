@@ -1,7 +1,10 @@
-# Copyright (c) 2026 Melowsyne Unipessoal Lda, All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Melowsyne Unipessoal Lda
+# Author: Sascha G. Eurich <se@melowsyne.com>
 #
-# Unit-Tests (Catch2) gegen fountainer_core/fountainer_client — Netz- und
-# Geraetetests laufen separat (tools/, test/hardware spaeter).
+# Build-Definition der Tests: Unit-Tests (Catch2, ohne Netz/Geraet) gegen
+# fountainer_core/fountainer_client, optional bei jedem Build ausgefuehrt;
+# der Hardware-Test (test/hardware) wird nur gebaut, nie automatisch gestartet.
 find_package(Catch2 3 REQUIRED)
 
 add_executable(
@@ -25,8 +28,8 @@ add_executable(
     test_session_errors.cpp
     test_catalog.cpp
     test_client_api.cpp
-    test_core_api.cpp
     test_datapoint_api.cpp
+    test_core_api.cpp
     test_wss_transport.cpp
 )
 
@@ -52,8 +55,24 @@ target_link_libraries(
 
 add_test(NAME unit_tests COMMAND unit_tests)
 
+# Tests bei JEDEM Build (auch reinem `cmake --build`): das Target haengt am
+# ALL-Target, startet ctest nach dem Linken von unit_tests und laesst den
+# Build bei einem roten Test scheitern. Abschalten mit
+# -DFOUNTAINER_RUN_TESTS_ON_BUILD=OFF.
+if(FOUNTAINER_RUN_TESTS_ON_BUILD)
+    add_custom_target(
+        fountainer_run_tests ALL
+        COMMAND ${CMAKE_CTEST_COMMAND} -C $<CONFIG> --output-on-failure
+        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+        DEPENDS unit_tests
+        COMMENT "Unit-Tests ausfuehren (FOUNTAINER_RUN_TESTS_ON_BUILD=ON)"
+        USES_TERMINAL
+        VERBATIM
+    )
+endif()
+
 # Hardware-Test gegen ein ECHTES Geraet (Safe-Matrix + Grenzwerte, Konzept
 # §25/§26). Bewusst KEIN ctest-Eintrag — Aufruf von Hand:
-#   /app/build/test/hardware_test /app/config/client.fnt-000001.json
-add_executable(hardware_test hardware/Test.cpp)
+#   <build>/test/hardware_test config/<geraete-config>.json
+add_executable(hardware_test hardware/hardware_test.cpp)
 target_link_libraries(hardware_test PRIVATE fountainer_client)
