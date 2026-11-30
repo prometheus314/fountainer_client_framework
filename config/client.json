@@ -2,7 +2,7 @@
   "_comment": "TEMPLATE — host is deliberately a placeholder. Enter the device ID, serial number and HMAC key file of the device. NEVER enter the production pump (192.168.1.51)!",
 
   "device": {
-    "host": "GERAETE-IP-EINTRAGEN.invalid",
+    "host": "ENTER-DEVICE-IP.invalid",
     "port": 4443,
     "path": "/ws",
     "websocket_subprotocol": "fountain"
@@ -29,10 +29,10 @@
   },
 
   "fountain": {
-    "device_id": "GERAETE-ID-EINTRAGEN",
-    "serial": "SERIENNUMMER-EINTRAGEN",
+    "device_id": "ENTER-DEVICE-ID",
+    "serial": "ENTER-SERIAL-NUMBER",
     "kid": "1",
-    "hmac_key_file": "/secrets/GERAET/hmac.key",
+    "hmac_key_file": "/secrets/DEVICE/hmac.key",
     "handshake_timeout_s": 15
   }
 }
