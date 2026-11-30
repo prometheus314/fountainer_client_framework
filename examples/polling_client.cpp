@@ -2,9 +2,9 @@
 // Copyright (c) 2026 Melowsyne Unipessoal Lda
 // Author: Sascha G. Eurich <se@melowsyne.com>
 //
-// Polling + Subscriptions (Konzept §13/§14): ein Scheduler buendelt die
-// faelligen Datenpunkte; die Anwendung liest aus dem Cache bzw. bekommt
-// typisierte Change-Callbacks.
+// Polling + subscriptions (concept §13/§14): one scheduler bundles the
+// datapoints that are due; the application reads from the cache or receives
+// typed change callbacks.
 //
 //   ./example_polling_client <host> <ca> <crt> <key> <kid> <hmac_file>
 #include <chrono>
@@ -19,14 +19,14 @@ using namespace fountainer;
 using namespace std::chrono_literals;
 
 namespace {
-// Wird vom SIGINT-Handler gesetzt und beendet die Warteschleife in main.
+// Set by the SIGINT handler; ends the wait loop in main.
 volatile std::sig_atomic_t g_stop = 0;
 }
 
-// Ablauf: verbinden, Alert- und Druck-Callbacks anmelden, Polling starten
-// und bis Ctrl-C laufen lassen; danach letzten Cache-Wert und Poll-Statistik
-// ausgeben. Exit-Code: 2 = falscher Aufruf, 1 = HMAC-Datei oder Verbindung
-// fehlgeschlagen, sonst 0.
+// Flow: connect, register alert and pressure callbacks, start polling and
+// run until Ctrl-C; then print the last cached value and the poll
+// statistics. Exit code: 2 = wrong usage, 1 = HMAC file or connection
+// failed, otherwise 0.
 int main(int argc, char** argv)
 {
     if (argc < 7) {
@@ -35,8 +35,8 @@ int main(int argc, char** argv)
         return 2;
     }
 
-    // mTLS gegen die private CA (nur Kettenpruefung) und HMAC-Schluessel
-    // setzen. Die Statuswerte der Setter werden hier nicht ausgewertet.
+    // Set mTLS against the private CA (chain verification only) and the
+    // HMAC key. The setters' status values are not evaluated here.
     Client client{Endpoint{argv[1]}};
     (void)client.security().set_tls(TlsCredentials::mutual_tls(
         argv[2], argv[3], argv[4],
@@ -48,26 +48,26 @@ int main(int argc, char** argv)
     }
     (void)client.security().set_hmac(std::move(*hmac));
 
-    // Blockiert, bis die Fountain-Session laeuft.
+    // Blocks until the Fountain session is running.
     auto connection = client.connect();
     if (!connection) {
         std::cerr << connection.error().to_string() << '\n';
         return 1;
     }
 
-    // Spontane Geraeteereignisse sind Domaenenobjekte, keine Logzeilen.
+    // Spontaneous device events are domain objects, not log lines.
     auto alerts = client.events().on_device_alert([](const DeviceAlert& alert) {
         std::cerr << "ALERT " << alert.code << " " << alert.detail << '\n';
     });
 
-    // Typisierte Wertaenderung.
+    // Typed value change.
     auto pressure = client.datapoints().subscribe(
         dp::Fon_Current_Pressure, [](const DatapointChange<float>& change) {
             std::cout << "pressure=" << change.value << '\n';
         });
 
-    // Poll-Plan: schnelle Prozesswerte jede Sekunde, Statuswerte alle 5 s,
-    // Stammdaten einmalig (nach start() bzw. nach jedem Reconnect).
+    // Poll plan: fast process values every second, status values every 5 s,
+    // master data once (after start() and after every reconnect).
     auto& poll = client.polling();
     poll.every(1s, dp::Fon_Current_Pressure, dp::Fon_Current_State,
                dp::Fon_Relay_Output);
@@ -75,17 +75,17 @@ int main(int argc, char** argv)
     poll.once(dp::Device_Serial_Number, dp::Device_SW_Version);
     poll.start();
 
-    // Bis Ctrl-C warten; die Callbacks oben liefern derweil die Ausgabe.
+    // Wait until Ctrl-C; meanwhile the callbacks above produce the output.
     std::signal(SIGINT, [](int) { g_stop = 1; });
     while (!g_stop) std::this_thread::sleep_for(200ms);
 
-    // Cache-Zugriff: nie Netzwerk, immer sofort (Konzept §11.5).
+    // Cache access: never network, always immediate (concept §11.5).
     if (auto cached = client.datapoints().cached(dp::Fon_Current_Pressure)) {
         std::cout << "last pressure: " << cached->value << " ("
                   << to_string(cached->quality) << ")\n";
     }
 
-    // Zeigt die Buendelung: Zahl der Requests gegen gebuendelte Punkte.
+    // Shows the bundling: number of requests versus bundled points.
     const auto stats = poll.stats();
     std::cout << "requests=" << stats.requests
               << " coalesced=" << stats.coalesced_points << '\n';

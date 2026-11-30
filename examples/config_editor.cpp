@@ -2,9 +2,9 @@
 // Copyright (c) 2026 Melowsyne Unipessoal Lda
 // Author: Sascha G. Eurich <se@melowsyne.com>
 //
-// Staging/Commit-Workflow fuer Konfigurationsdialoge (Konzept §11.6/§29):
-// Werte lokal aendern, clientseitig validieren, atomar schreiben, Readback
-// nutzt der Manager automatisch fuer den Cache.
+// Staging/commit workflow for configuration dialogs (concept §11.6/§29):
+// change values locally, validate on the client, write atomically; the
+// manager automatically uses the readback for the cache.
 //
 //   ./example_config_editor <host> <ca> <crt> <key> <kid> <hmac_file>
 #include <iostream>
@@ -14,11 +14,11 @@
 
 using namespace fountainer;
 
-// Ablauf: verbinden, Druckgrenzen lesen, neue Min/Max-Werte stagen,
-// validieren und committen. ACHTUNG: aendert Fon_Min_Pressure und
-// Fon_Max_Pressure am Geraet dauerhaft (kein Restore). Exit-Code: 2 =
-// falscher Aufruf, 1 = Fehler (HMAC-Datei, Verbindung, Read, Validierung,
-// Commit) oder Geraet hat den Commit abgelehnt, 0 = uebernommen.
+// Flow: connect, read the pressure limits, stage new min/max values,
+// validate and commit. CAUTION: permanently changes Fon_Min_Pressure and
+// Fon_Max_Pressure on the device (no restore). Exit code: 2 = wrong usage,
+// 1 = error (HMAC file, connection, read, validation, commit) or the device
+// rejected the commit, 0 = applied.
 int main(int argc, char** argv)
 {
     if (argc < 7) {
@@ -27,8 +27,8 @@ int main(int argc, char** argv)
         return 2;
     }
 
-    // mTLS gegen die private CA (nur Kettenpruefung) und HMAC-Schluessel
-    // setzen. Die Statuswerte der Setter werden hier nicht ausgewertet.
+    // Set mTLS against the private CA (chain verification only) and the
+    // HMAC key. The setters' status values are not evaluated here.
     Client client{Endpoint{argv[1]}};
     (void)client.security().set_tls(TlsCredentials::mutual_tls(
         argv[2], argv[3], argv[4],
@@ -40,7 +40,7 @@ int main(int argc, char** argv)
     }
     (void)client.security().set_hmac(std::move(*hmac));
 
-    // Blockiert, bis die Fountain-Session laeuft.
+    // Blocks until the Fountain session is running.
     auto connection = client.connect();
     if (!connection) {
         std::cerr << connection.error().to_string() << '\n';
@@ -49,7 +49,7 @@ int main(int argc, char** argv)
 
     auto& dps = client.datapoints();
 
-    // Aktuelle Konfiguration in einem Request lesen.
+    // Read the current configuration in one request.
     auto config = dps.read(dp::Fon_Min_Pressure, dp::Fon_Max_Pressure,
                            dp::Fon_Alert_Low_Pressure, dp::Fon_Alert_High_Pressure);
     if (!config) {
@@ -62,21 +62,21 @@ int main(int argc, char** argv)
         std::cout << "current min=" << *min << " max=" << *max << '\n';
     }
 
-    // "UI-Edits": erst stagen, nichts geht aufs Netz.
+    // "UI edits": stage first, nothing goes onto the network.
     (void)dps.stage(dp::Fon_Min_Pressure, 2.1f);
     (void)dps.stage(dp::Fon_Max_Pressure, 3.6f);
 
-    // Clientseitige Vorvalidierung (autoritativ bleibt die Firmware).
+    // Client-side pre-validation (the firmware remains authoritative).
     if (auto validation = dps.validate_staged(); !validation) {
         std::cerr << "validation: " << validation.error().to_string() << '\n';
         dps.discard_staged();
         return 1;
     }
 
-    // Commit: Transportfehler und Ablehnung durch das Geraet getrennt
-    // behandeln; eine Warnung des Geraets wird zusaetzlich ausgegeben.
+    // Commit: handle transport errors and rejection by the device
+    // separately; a warning from the device is printed in addition.
     if (dps.has_staged_changes()) {
-        auto commit = dps.commit();   // atomarer dp_write-Batch
+        auto commit = dps.commit();   // atomic dp_write batch
         if (!commit) {
             std::cerr << commit.error().to_string() << '\n';
             return 1;
@@ -93,7 +93,7 @@ int main(int argc, char** argv)
         std::cout << '\n';
     }
 
-    // Verbindung schliessen; das Ergebnis wird hier bewusst ignoriert.
+    // Close the connection; the result is deliberately ignored here.
     (void)client.disconnect();
     return 0;
 }

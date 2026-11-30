@@ -2,32 +2,32 @@
 // Copyright (c) 2026 Melowsyne Unipessoal Lda
 // Author: Sascha G. Eurich <se@melowsyne.com>
 //
-// fountainer-cli — Kommandozeilen-Client AUF der Framework-API (Konzept §25:
-// Werkzeuge benutzen dieselbe Public API wie spaetere Anwendungen).
+// fountainer-cli — command-line client built ON the framework API (concept
+// §25: tools use the same public API as later applications).
 //
 //   fountainer-cli <config.json> info
 //   fountainer-cli <config.json> read <name> [...]
 //   fountainer-cli <config.json> read-all
-//   fountainer-cli <config.json> write <name>=<wert> [...]
-//   fountainer-cli <config.json> watch [intervall_ms] [name ...]
+//   fountainer-cli <config.json> write <name>=<value> [...]
+//   fountainer-cli <config.json> watch [interval_ms] [name ...]
 //   fountainer-cli <config.json> logs [prev|all]
 //   fountainer-cli <config.json> command <set_state On|Off|Auto|Manual |
-//                                         turn_on <sekunden> | restart | reboot>
-//   fountainer-cli <config.json> raw <typ> [json-body]
-//   fountainer-cli <config.json> script     # fountain.sequence der Config
+//                                         turn_on <seconds> | restart | reboot>
+//   fountainer-cli <config.json> raw <type> [json-body]
+//   fountainer-cli <config.json> script     # fountain.sequence of the config
 //
-// Konfiguration: JSON-Datei wie config/client*.json (siehe config.hpp).
+// Configuration: JSON file like config/client*.json (see config.hpp).
 //
-// Aufbau: main() laedt die Config, verbindet und ruft ueber kCommands genau
-// eine cmd_*-Funktion auf. Nutzdaten gehen auf stdout, Statuszeilen und
-// Fehler auf stderr.
+// Structure: main() loads the config, connects and calls exactly one cmd_*
+// function via kCommands. Payload goes to stdout, status lines and errors
+// to stderr.
 //
-// Exit-Codes (fuer alle Kommandos gleich):
-//   0  Erfolg
-//   1  Laufzeit-/Geraetefehler: Config nicht ladbar, Verbindung oder Request
-//      fehlgeschlagen, Geraet hat Write oder Kommando abgelehnt
-//   2  Aufruffehler: unbekanntes Kommando, fehlende oder ungueltige
-//      Argumente (wird vor dem ersten Request an das Geraet erkannt)
+// Exit codes (same for all commands):
+//   0  success
+//   1  runtime/device error: config not loadable, connection or request
+//      failed, device rejected the write or command
+//   2  usage error: unknown command, missing or invalid arguments
+//      (detected before the first request to the device)
 #include <atomic>
 #include <chrono>
 #include <csignal>
@@ -50,13 +50,12 @@ using namespace std::chrono_literals;
 
 namespace {
 
-// Exit-Codes, siehe Kopfkommentar.
+// Exit codes, see header comment.
 constexpr int kExitOk = 0;
 constexpr int kExitFailure = 1;
 constexpr int kExitUsage = 2;
 
-// Alles, was ein Kommando braucht: verbundener Client, geladene Config,
-// Geraetedaten aus dem Handshake und die Argumente hinter dem Kommandonamen.
+// Everything a command needs; args are the arguments after the command name.
 struct Invocation {
     Client& client;
     const Config& config;
@@ -64,43 +63,39 @@ struct Invocation {
     std::vector<std::string> args;
 };
 
-// --- Signale ----------------------------------------------------------------
+// --- Signals ----------------------------------------------------------------
 
-// Abbruchwunsch per Signal; beendet die Schleifen von watch und script.
+// Stop request via signal; ends the loops of watch and script.
 std::atomic<bool> g_stop{false};
 
-// Signalhandler (SIGINT/SIGTERM): setzt nur das Abbruch-Flag.
 void handle_signal(int) { g_stop = true; }
 
-// Leitet SIGINT und SIGTERM auf das Abbruch-Flag um. Nur die dauerhaft
-// laufenden Kommandos (watch, script) rufen das auf; alle anderen behalten
-// das Standardverhalten (sofortiges Prozessende).
+// Only the long-running commands (watch, script) call this; all others keep
+// the default behaviour (immediate process exit).
 void install_stop_signals()
 {
     std::signal(SIGINT, handle_signal);
     std::signal(SIGTERM, handle_signal);
 }
 
-// --- Ausgabe ----------------------------------------------------------------
+// --- Output -----------------------------------------------------------------
 
-// Fehler auf stderr ausgeben; liefert immer kExitFailure, damit Aufrufer
-// das Ergebnis direkt als Exit-Code verwenden koennen.
+// Always returns kExitFailure so callers can use the result as the exit code.
 int print_error(const Error& error)
 {
     std::cerr << "error: " << error.to_string() << '\n';
     return kExitFailure;
 }
 
-// Aufruffehler auf stderr ausgeben; liefert immer kExitUsage.
+// Always returns kExitUsage.
 int usage_error(const std::string& message)
 {
     std::cerr << message << '\n';
     return kExitUsage;
 }
 
-// Alle Werte eines Snapshots als "Name = Wert" ausgeben, formatiert mit den
-// Katalog-Metadaten. Der Snapshot enthaelt nur Katalognamen; vom Geraet als
-// unbekannt gemeldete Namen erscheinen als "? (unknown)".
+// Prints "name = value" formatted with the catalog metadata; names the device
+// reported as unknown appear as "? (unknown)".
 void print_snapshot(const DatapointSnapshot& snapshot)
 {
     for (const auto& [name, value] : snapshot.values()) {
@@ -113,7 +108,6 @@ void print_snapshot(const DatapointSnapshot& snapshot)
     }
 }
 
-// Logeintraege zeilenweise als "Sequenz [Level] Text" ausgeben.
 void print_records(const std::vector<LogRecord>& records)
 {
     for (const auto& record : records) {
@@ -122,10 +116,10 @@ void print_records(const std::vector<LogRecord>& records)
     }
 }
 
-// --- Argumente auswerten ----------------------------------------------------
+// --- Argument parsing -------------------------------------------------------
 
-// Nicht negative Ganzzahl aus einem Kommandozeilenargument; nullopt bei
-// Nicht-Ziffern, leerem Text oder Ueberlauf (statt einer Exception aus stol).
+// Non-negative integer; nullopt on non-digits, empty text or overflow
+// (instead of an exception from stol).
 std::optional<long> parse_count(const std::string& text)
 {
     if (text.empty() || text.find_first_not_of("0123456789") != std::string::npos) {
@@ -138,15 +132,14 @@ std::optional<long> parse_count(const std::string& text)
     }
 }
 
-// Text eines Kommandozeilenwerts -> JSON-Rohwert passend zum Datenpunkttyp.
-// Bool: "1", "true" und "on" sind wahr, alles andere falsch. Str und U64
-// (Hex-Text) bleiben Text, alle uebrigen Typen werden als Zahl geparst.
+// Command-line text -> raw JSON value for the datapoint type. Str and U64
+// (hex text) stay text, all other non-bool types are parsed as numbers.
 Result<nlohmann::json> raw_value_from_text(const DatapointDescriptor& descriptor,
                                            const std::string& text)
 {
     switch (descriptor.type) {
     case DatapointType::Bool:
-        // Nur eindeutige Schreibweisen; ein Tippfehler wird nicht zu false.
+        // Unambiguous spellings only; a typo does not become false.
         if (text == "1" || text == "true" || text == "on") return nlohmann::json(true);
         if (text == "0" || text == "false" || text == "off") return nlohmann::json(false);
         return fail(validation_error(
@@ -161,7 +154,7 @@ Result<nlohmann::json> raw_value_from_text(const DatapointDescriptor& descriptor
         break;
     }
     try {
-        // Die ganze Eingabe muss Zahl sein ("12abc" ist keine).
+        // The whole input must be a number ("12abc" is not).
         std::size_t used = 0;
         const double number = std::stod(text, &used);
         if (used != text.size()) throw std::invalid_argument(text);
@@ -174,9 +167,9 @@ Result<nlohmann::json> raw_value_from_text(const DatapointDescriptor& descriptor
     }
 }
 
-// "Name=Wert" -> WriteSet-Eintrag mit katalogbasierter Typkonvertierung.
-// Fehler bei fehlendem '=', unbekanntem Namen, Nicht-Zahl oder einem Wert,
-// den der Katalog ablehnt (Bereich, Laenge, nur lesbar).
+// "name=value" -> WriteSet entry, converted by catalog type. Fails on a
+// missing '=', unknown name, non-number or a value the catalog rejects
+// (range, length, read-only).
 Status parse_assignment(DatapointWriteSet& changes, const std::string& assignment)
 {
     const auto eq = assignment.find('=');
@@ -200,8 +193,8 @@ Status parse_assignment(DatapointWriteSet& changes, const std::string& assignmen
     return changes.set(name, std::move(*value));
 }
 
-// Zustandsname der Kommandozeile ("On", "Off", "Auto", "Manual";
-// case-sensitiv wie auf dem Draht) -> FountainState; nullopt bei Unbekanntem.
+// State name ("On", "Off", "Auto", "Manual"; case-sensitive as on the wire)
+// -> FountainState.
 std::optional<FountainState> parse_state(const std::string& text)
 {
     for (const auto state : {FountainState::On, FountainState::Off,
@@ -211,12 +204,11 @@ std::optional<FountainState> parse_state(const std::string& text)
     return std::nullopt;
 }
 
-// --- Rohnachrichten (raw, script) -------------------------------------------
+// --- Raw messages (raw, script) ---------------------------------------------
 
-// Sendet eine Rohnachricht passend zu ihrem Typ: Typen mit definierter
-// Antwort als Request (Ergebnis = Antwort-Body), alle anderen
-// fire-and-forget (Ergebnis = nullopt). Ein Typ ausserhalb der
-// Nachrichtentabelle ist ein Fehler, es wird nichts gesendet.
+// Types with a defined response are sent as a request (result = response
+// body), all others fire-and-forget (result = nullopt). A type outside the
+// message table is an error; nothing is sent.
 Result<std::optional<nlohmann::json>> exchange(Client& client,
                                                protocol::RequestSpec spec)
 {
@@ -234,9 +226,9 @@ Result<std::optional<nlohmann::json>> exchange(Client& client,
     return std::optional<nlohmann::json>{std::move(*response)};
 }
 
-// --- Kommandos --------------------------------------------------------------
+// --- Commands ---------------------------------------------------------------
 
-// info: Geraetedaten aus dem Handshake, ohne weiteren Request.
+// info: device data from the handshake, no further request.
 int cmd_info(const Invocation& call)
 {
     const ConnectionInfo& info = call.connection;
@@ -250,7 +242,6 @@ int cmd_info(const Invocation& call)
     return kExitOk;
 }
 
-// read: die genannten Datenpunkte in einem Request lesen und ausgeben.
 int cmd_read(const Invocation& call)
 {
     if (call.args.empty()) return usage_error("usage: read <name> [...]");
@@ -261,8 +252,7 @@ int cmd_read(const Invocation& call)
     return kExitOk;
 }
 
-// read-all: alle Datenpunkte lesen; die Anzahl geht auf stderr, damit stdout
-// reine Werte bleibt.
+// read-all: the count goes to stderr so stdout stays pure values.
 int cmd_read_all(const Invocation& call)
 {
     auto snapshot = call.client.datapoints().read_all();
@@ -272,9 +262,8 @@ int cmd_read_all(const Invocation& call)
     return kExitOk;
 }
 
-// write: alle Zuweisungen als EIN atomarer Batch schreiben. Eine ungueltige
-// Zuweisung ist ein Aufruffehler (nichts wird gesendet); lehnt das Geraet
-// ab, werden die Gruende je Datenpunkt genannt, sonst folgt das Readback.
+// write: all assignments go out as ONE atomic batch. An invalid assignment
+// is a usage error (nothing is sent).
 int cmd_write(const Invocation& call)
 {
     if (call.args.empty()) return usage_error("usage: write <name>=<value> [...]");
@@ -304,8 +293,7 @@ int cmd_write(const Invocation& call)
     return kExitOk;
 }
 
-// Gibt die abschliessende Poll-Statistik von watch auf stderr aus (stdout
-// bleibt reine Werte).
+// To stderr, so stdout stays pure values.
 void print_poll_stats(Client& client)
 {
     const auto stats = client.polling().stats();
@@ -317,11 +305,10 @@ void print_poll_stats(Client& client)
               << " failures=" << stats.failures << '\n';
 }
 
-// watch [intervall_ms] [name ...]: pollt zyklisch und gibt jede
-// Wertaenderung mit ihrer Quelle aus, bis SIGINT/SIGTERM eintrifft. Ein rein
-// numerisches erstes Argument ist das Intervall (Standard 1000 ms). Ohne
-// Namen laufen die Poll-Klassen des Katalogs (das Intervall ist dann ohne
-// Wirkung), sonst die genannten Punkte im Intervall.
+// watch [interval_ms] [name ...]: prints every value change with its source
+// until SIGINT/SIGTERM. A purely numeric first argument is the interval
+// (default 1000 ms). Without names the catalog's poll classes run and the
+// interval has no effect.
 int cmd_watch(const Invocation& call)
 {
     std::chrono::milliseconds interval{1000};
@@ -339,10 +326,9 @@ int cmd_watch(const Invocation& call)
 
     Client& client = call.client;
 
-    // Jede Cache-Aenderung eines beliebigen Datenpunkts ausgeben.
     auto subscription = client.datapoints().subscribe_all(
         [](const AnyDatapointChange& change) {
-            // endl: bei Pipe-Ausgabe (Docker) sofort sichtbar
+            // endl: visible immediately when output is piped (Docker)
             std::cout << change.descriptor->name << " = "
                       << to_display_string(*change.descriptor, change.value)
                       << "   [" << to_string(change.source) << "]" << std::endl;
@@ -351,7 +337,7 @@ int cmd_watch(const Invocation& call)
     if (names.empty()) {
         client.polling().start_defaults();
     } else {
-        // Unbekannte oder nicht lesbare Namen: nichts wird gepollt.
+        // Unknown or unreadable names: nothing is polled.
         if (auto status = client.polling().every(interval, names); !status) {
             print_error(status.error());
             return kExitUsage;
@@ -359,7 +345,6 @@ int cmd_watch(const Invocation& call)
         client.polling().start();
     }
 
-    // Laufen lassen, bis ein Signal das Abbruch-Flag setzt.
     install_stop_signals();
     while (!g_stop) {
         std::this_thread::sleep_for(200ms);
@@ -369,9 +354,8 @@ int cmd_watch(const Invocation& call)
     return kExitOk;
 }
 
-// logs [prev|all]: "prev" zeigt eine Seite aus dem Log des vorherigen Boots
-// samt boot_id und available-Flag, "all" holt das Runtime-Log paginiert
-// komplett, jeder andere Modus (auch keiner) genau eine Seite davon.
+// logs [prev|all]: "prev" shows one page of the previous boot's log, "all"
+// fetches the whole runtime log paginated, anything else exactly one page.
 int cmd_logs(const Invocation& call)
 {
     const std::string mode = call.args.empty() ? "" : call.args[0];
@@ -401,9 +385,8 @@ int cmd_logs(const Invocation& call)
     return kExitOk;
 }
 
-// Fuehrt das Unterkommando von "command" aus. Das aeussere optional ist
-// leer, wenn Unterkommando oder Argument ungueltig sind (die Meldung ist
-// dann schon ausgegeben); sonst enthaelt es das Ergebnis des Requests.
+// The outer optional is empty if the subcommand or its argument is invalid
+// (the message has already been printed).
 std::optional<Result<CommandResult>> dispatch_device_command(
     Client& client, const std::vector<std::string>& args)
 {
@@ -428,14 +411,12 @@ std::optional<Result<CommandResult>> dispatch_device_command(
     if (name == "restart") return client.commands().restart_pump();
     if (name == "reboot") return client.commands().reboot();
 
-    // Auch set_state/turn_on mit falscher Argumentzahl landen hier.
+    // set_state/turn_on with the wrong number of arguments also end up here.
     std::cerr << "unknown command '" << name << "'\n";
     return std::nullopt;
 }
 
-// command: sendet set_state <Zustand>, turn_on <Sekunden>, restart (Pumpe)
-// oder reboot (Geraet) und gibt applied/rejected aus; bei Ablehnung mit dem
-// Grund des Geraets (Exit-Code 1).
+// command: a rejection by the device is reported with its reason (exit code 1).
 int cmd_command(const Invocation& call)
 {
     if (call.args.empty()) {
@@ -455,10 +436,8 @@ int cmd_command(const Invocation& call)
     return result->applied() ? kExitOk : kExitFailure;
 }
 
-// raw <typ> [json-body]: Escape-Hatch fuer Diagnose. Typen ohne definierte
-// Antwort werden nur gesendet, alle anderen als Request, dessen Antwort
-// formatiert ausgegeben wird. Ungueltiges JSON oder ein unbekannter
-// Nachrichtentyp sind Aufruffehler.
+// raw <type> [json-body]: escape hatch for diagnostics. Invalid JSON or an
+// unknown message type is a usage error.
 int cmd_raw(const Invocation& call)
 {
     if (call.args.empty()) return usage_error("usage: raw <type> [json-body]");
@@ -483,8 +462,8 @@ int cmd_raw(const Invocation& call)
     return kExitOk;
 }
 
-// Spielt einen Schritt der Sequenz ab: optionale Pause, dann senden. Die
-// Antwort geht als JSON auf stdout; ein Fehler wird nur auf stderr gemeldet.
+// One sequence step: optional delay, then send. An error is only reported
+// on stderr.
 void play_step(Client& client, const FountainStep& step)
 {
     if (step.delay.count() > 0) std::this_thread::sleep_for(step.delay);
@@ -499,15 +478,14 @@ void play_step(Client& client, const FountainStep& step)
         std::cerr << step.type << " -> " << response.error().to_string() << '\n';
         return;
     }
-    // Fire-and-forget-Typen haben keine Antwort und erzeugen keine Zeile.
+    // Fire-and-forget types have no response and produce no line.
     if (*response) std::cout << step.type << " -> " << (*response)->dump() << '\n';
 }
 
-// script: fountain.sequence der Config seriell abspielen — ein duennes
-// Werkzeug ueber raw() (Docker-Kampagnen, siehe docker-compose.yml). Ein
-// fehlgeschlagener Schritt bricht die Sequenz nicht ab und aendert den
-// Exit-Code nicht. Mit fountain.loop wiederholt sie sich bis zum
-// Abbruchsignal. Die Nachrichtentypen hat load_config() bereits geprueft.
+// script: plays fountain.sequence of the config serially (Docker campaigns,
+// see docker-compose.yml). A failed step neither aborts the sequence nor
+// changes the exit code; with fountain.loop it repeats until a stop signal.
+// load_config() has already validated the message types.
 int cmd_script(const Invocation& call)
 {
     install_stop_signals();
@@ -521,23 +499,21 @@ int cmd_script(const Invocation& call)
     return kExitOk;
 }
 
-// --- Kommandotabelle --------------------------------------------------------
+// --- Command table ----------------------------------------------------------
 
-// Ein Unterkommando: Name auf der Kommandozeile und ausfuehrende Funktion
-// (Rueckgabe = Exit-Code).
+// run returns the exit code.
 struct Command {
     std::string_view name;
     int (*run)(const Invocation&);
 };
 
-// Alle Unterkommandos; die Reihenfolge bestimmt die Usage-Zeile.
+// The order determines the usage line.
 constexpr Command kCommands[] = {
     {"info", cmd_info},       {"read", cmd_read},   {"read-all", cmd_read_all},
     {"write", cmd_write},     {"watch", cmd_watch}, {"logs", cmd_logs},
     {"command", cmd_command}, {"raw", cmd_raw},     {"script", cmd_script},
 };
 
-// Sucht ein Unterkommando nach Namen; nullptr, wenn es keins gibt.
 const Command* find_command(std::string_view name)
 {
     for (const auto& command : kCommands) {
@@ -546,8 +522,6 @@ const Command* find_command(std::string_view name)
     return nullptr;
 }
 
-// Gibt die Usage-Zeile mit allen Kommandonamen auf stderr aus; liefert
-// kExitUsage.
 int print_usage(const char* program)
 {
     std::cerr << "usage: " << program << " <config.json> <";
@@ -562,14 +536,13 @@ int print_usage(const char* program)
 
 }  // namespace
 
-// Prueft den Kommandonamen, laedt die Config, verbindet und fuehrt genau
-// ein Unterkommando aus; danach wird die Verbindung immer sauber
-// geschlossen. Exit-Codes siehe Kopfkommentar.
+// Runs exactly one subcommand and always closes the connection cleanly
+// afterwards. Exit codes: see header comment.
 int main(int argc, char** argv)
 {
     if (argc < 3) return print_usage(argv[0]);
 
-    // Unbekannte Kommandos abweisen, bevor eine Verbindung aufgebaut wird.
+    // Reject unknown commands before connecting.
     const Command* command = find_command(argv[2]);
     if (command == nullptr) {
         std::cerr << "unknown command '" << argv[2] << "'\n";
@@ -585,8 +558,7 @@ int main(int argc, char** argv)
     }
     log::set_level(config.logging.level);
 
-    // Client aufbauen und verbinden — jedes Unterkommando (auch info)
-    // braucht die laufende Session.
+    // Every subcommand (including info) needs the running session.
     auto built = make_client(config);
     if (!built) return print_error(built.error());
     Client client = std::move(*built);
@@ -600,7 +572,6 @@ int main(int argc, char** argv)
     const int exit_code = command->run(Invocation{
         client, config, *connection, std::vector<std::string>(argv + 3, argv + argc)});
 
-    // Verbindung sauber schliessen, dann den Exit-Code des Kommandos melden.
     client.disconnect();
     return exit_code;
 }
