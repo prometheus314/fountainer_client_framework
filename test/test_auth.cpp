@@ -1,4 +1,6 @@
-// Copyright (c) 2026 Melowsyne Unipessoal Lda, All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Melowsyne Unipessoal Lda
+// Author: Sascha G. Eurich <se@melowsyne.com>
 //
 // HMAC-Auth: der GOLDEN VECTOR (AUTH-CONTRACT.md, identisch zu
 // fountainer_server/tests/test_auth_golden.py und zur ESP32-Seite) ist das
@@ -6,16 +8,12 @@
 // Kanonisierung oder die MAC-Bildung nicht.
 #include "fountainer/protocol/auth.hpp"
 
-#include <cstdio>
-#include <filesystem>
-#include <fstream>
 
 #include <catch2/catch_test_macros.hpp>
 #include <nlohmann/json.hpp>
 
 #include "fountainer/protocol/canonical.hpp"
 
-namespace fs = std::filesystem;
 using namespace fountainer::protocol;
 using nlohmann::json;
 
@@ -31,6 +29,8 @@ std::vector<std::uint8_t> golden_key()
     return key;
 }
 
+// Auth-Kontext des Golden Vectors: Golden-Key, kid "1", Geraete-ID sowie
+// server_nonce und client_nonce aus dem AUTH-CONTRACT.
 AuthContext golden_ctx()
 {
     return AuthContext{golden_key(), "1", "esp32-a1b2c3d4e5f6",
@@ -38,6 +38,8 @@ AuthContext golden_ctx()
                        "Yt8m1Q5fT3oQh2bJ0a9w7w=="};
 }
 
+// Nachricht des Golden Vectors: command "set_state" mit target_state "On"
+// samt Envelope-Feldern (v, type, ts, msg_id), noch ohne auth-Block.
 json golden_msg()
 {
     return {{"v", 2}, {"type", "command"}, {"ts", 1718370040000},
@@ -47,6 +49,9 @@ json golden_msg()
 
 }  // namespace
 
+// Von der Golden-Nachricht bleiben nach Abzug der Envelope-Felder nur
+// command und target_state; kanonische Serialisierung und SHA-256 muessen
+// byte-genau den Vertragswerten entsprechen.
 TEST_CASE("golden vector: canonical body and hash")
 {
     const json msg = golden_msg();
@@ -56,6 +61,8 @@ TEST_CASE("golden vector: canonical body and hash")
           "df69a908821ed289cbaf08d81b4ae7369a6099afb684e1925890053cd255e9e2");
 }
 
+// MAC der Golden-Nachricht in Richtung s2c mit kid "1" und seq 1 muss den
+// im AUTH-CONTRACT festgelegten base64-Wert ergeben (MAC-Eingabe + HMAC).
 TEST_CASE("golden vector: mac")
 {
     const json msg = golden_msg();
@@ -64,6 +71,9 @@ TEST_CASE("golden vector: mac")
     CHECK(compute_mac(ctx.key, raw) == "QsNu1LP0C0yOt5Gvftvbzg==");
 }
 
+// sign() setzt auth {kid, seq, mac} und verify() akzeptiert die Nachricht
+// mit demselben Kontext; nach Aenderung eines Body-Werts schlaegt verify()
+// mit mac_mismatch fehl.
 TEST_CASE("sign/verify roundtrip and tamper detection")
 {
     const AuthContext ctx = golden_ctx();
@@ -82,6 +92,9 @@ TEST_CASE("sign/verify roundtrip and tamper detection")
     CHECK(tampered.reason == "mac_mismatch");
 }
 
+// verify() nennt den passenden Ablehnungsgrund: ohne auth-Block
+// missing_auth, bei fremdem kid kid_mismatch, bei nicht ganzzahliger seq
+// bad_seq (jeweils bevor der MAC ueberhaupt verglichen wird).
 TEST_CASE("verify rejects missing auth, kid mismatch, bad seq")
 {
     const AuthContext ctx = golden_ctx();
@@ -95,6 +108,8 @@ TEST_CASE("verify rejects missing auth, kid mismatch, bad seq")
     CHECK(verify(msg, ctx, Direction::S2c).reason == "bad_seq");
 }
 
+// AntiReplay akzeptiert nur streng steigende Sequenzen: gleiche oder
+// kleinere Werte werden abgelehnt und veraendern den gemerkten Stand nicht.
 TEST_CASE("anti-replay: strictly increasing")
 {
     AntiReplay replay;
@@ -106,49 +121,15 @@ TEST_CASE("anti-replay: strictly increasing")
     CHECK(replay.last() == 3);
 }
 
-TEST_CASE("load_hmac_key_file")
+// Regression: Vorzeichenlose Zahlen ueber 2^63 gingen als negative Zahl in
+// die MAC-Eingabe ein. Erwartet: der Wert steht unveraendert im Eingabetext.
+TEST_CASE("mac input keeps large unsigned envelope numbers intact")
 {
-    const fs::path dir =
-        fs::temp_directory_path() / "fountainer_auth_test";
-    fs::create_directories(dir);
-
-    const auto write = [&dir](const char* name, const std::string& content) {
-        const auto file = (dir / name).string();
-        std::ofstream stream(file);
-        stream << content;
-        return file;
-    };
-
-    const std::string hex =
-        "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
-
-    SECTION("valid key with trailing newline")
-    {
-        CHECK(load_hmac_key_file(write("ok.key", hex + "\n")) == golden_key());
-    }
-    SECTION("uppercase hex accepted")
-    {
-        std::string upper = hex;
-        for (char& c : upper) {
-            c = static_cast<char>(std::toupper(c));
-        }
-        CHECK(load_hmac_key_file(write("upper.key", upper)) == golden_key());
-    }
-    SECTION("wrong length rejected")
-    {
-        CHECK_THROWS(load_hmac_key_file(write("short.key", "001122\n")));
-    }
-    SECTION("non-hex rejected")
-    {
-        std::string bad = hex;
-        bad[10] = 'g';
-        CHECK_THROWS(load_hmac_key_file(write("bad.key", bad)));
-    }
-    SECTION("missing file rejected")
-    {
-        CHECK_THROWS(load_hmac_key_file((dir / "missing.key").string()));
-    }
-
-    std::error_code ignored;
-    fs::remove_all(dir, ignored);
+    AuthContext ctx;
+    ctx.device_id = "esp32-test";
+    nlohmann::json msg = {{"v", 2}, {"type", "dp_read"},
+                          {"ts", std::uint64_t{18446744073709551615ull}}};
+    const std::string input = mac_input(msg, ctx, Direction::S2c, "1", 1);
+    CHECK(input.find("18446744073709551615") != std::string::npos);
+    CHECK(input.find("-1") == std::string::npos);
 }

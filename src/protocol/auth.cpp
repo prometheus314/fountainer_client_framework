@@ -1,9 +1,12 @@
-// Copyright (c) 2026 Melowsyne Unipessoal Lda, All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Melowsyne Unipessoal Lda
+// Author: Sascha G. Eurich <se@melowsyne.com>
+//
+// HMAC-SHA256-Nachrichtenauthentisierung (MAC-Eingabe, Signieren, Pruefen,
+// Key-Datei).
 #include "fountainer/protocol/auth.hpp"
 
 #include <algorithm>
-#include <cctype>
-#include <fstream>
 #include <stdexcept>
 
 #include <openssl/crypto.h>
@@ -17,17 +20,8 @@ namespace fountainer::protocol {
 
 namespace {
 
+// ASCII Unit Separator: Trennzeichen zwischen den Feldern der MAC-Eingabe.
 constexpr char kUnitSeparator = '\x1f';
-
-std::string base64_encode(const unsigned char* data, std::size_t len)
-{
-    std::string out((len + 2) / 3 * 4 + 1, '\0');
-    const int n = EVP_EncodeBlock(
-        reinterpret_cast<unsigned char*>(out.data()), data,
-        static_cast<int>(len));
-    out.resize(static_cast<std::size_t>(n));
-    return out;
-}
 
 // Envelope-Feld als String fuer den MAC-Input; fehlend/null -> "".
 std::string field_string(const nlohmann::json& msg, const char* key)
@@ -39,17 +33,34 @@ std::string field_string(const nlohmann::json& msg, const char* key)
     if (it->is_string()) {
         return it->get<std::string>();
     }
-    if (it->is_number_integer()) {
-        return std::to_string(it->get<std::int64_t>());
-    }
+    // Reihenfolge wichtig: is_number_integer() ist auch fuer unsigned wahr.
     if (it->is_number_unsigned()) {
         return std::to_string(it->get<std::uint64_t>());
+    }
+    if (it->is_number_integer()) {
+        return std::to_string(it->get<std::int64_t>());
     }
     return canonical_serialize(*it);
 }
 
 }  // namespace
 
+// Standard-Base64 mit Padding ueber OpenSSL. Der Puffer wird ein Byte
+// groesser angelegt, weil EVP_EncodeBlock ein NUL anhaengt; danach wird auf
+// die tatsaechliche Laenge gekuerzt.
+std::string base64_encode(const unsigned char* data, std::size_t len)
+{
+    std::string out((len + 2) / 3 * 4 + 1, '\0');
+    const int n = EVP_EncodeBlock(
+        reinterpret_cast<unsigned char*>(out.data()), data,
+        static_cast<int>(len));
+    out.resize(static_cast<std::size_t>(n));
+    return out;
+}
+
+// Kopie der Nachricht ohne die Envelope-Felder (kEnvelopeFields, inklusive
+// "auth") — nur dieser Teil wird gehasht, sodass die Signatur sich nicht
+// selbst abdeckt. Liefert immer ein Objekt, notfalls ein leeres.
 nlohmann::json canonical_body(const nlohmann::json& msg)
 {
     nlohmann::json body = nlohmann::json::object();
@@ -64,6 +75,9 @@ nlohmann::json canonical_body(const nlohmann::json& msg)
     return body;
 }
 
+// SHA-256 ueber die kanonische Serialisierung des Bodys, als 64 kleine
+// Hex-Zeichen. Bindet den Nachrichteninhalt an die MAC (Feld "bhash").
+// Wirft, wenn die kanonische Serialisierung wirft.
 std::string body_hash_hex(const nlohmann::json& msg)
 {
     const std::string canon = canonical_serialize(canonical_body(msg));
@@ -80,6 +94,7 @@ std::string body_hash_hex(const nlohmann::json& msg)
     return out;
 }
 
+// MAC-Eingabe: 13 Felder mit 0x1F getrennt, Reihenfolge laut AUTH-CONTRACT.
 std::string mac_input(const nlohmann::json& msg, const AuthContext& ctx,
                       Direction dir, std::string_view kid, std::int64_t seq)
 {
@@ -110,17 +125,28 @@ std::string mac_input(const nlohmann::json& msg, const AuthContext& ctx,
     return raw;
 }
 
+// HMAC-SHA256 ueber die MAC-Eingabe; auf die Leitung gehen nur die ersten
+// 16 Bytes (128 Bit) als Base64, also 24 Zeichen.
 std::string compute_mac(const std::vector<std::uint8_t>& key,
                         std::string_view raw)
 {
-    unsigned char digest[EVP_MAX_MD_SIZE];
+    unsigned char digest[EVP_MAX_MD_SIZE] = {};
     unsigned int digest_len = 0;
-    HMAC(EVP_sha256(), key.data(), static_cast<int>(key.size()),
-         reinterpret_cast<const unsigned char*>(raw.data()), raw.size(),
-         digest, &digest_len);
+    // Scheitert HMAC (z. B. leerer Schluessel), gibt es keine MAC: der leere
+    // String passt zu keiner gueltigen Signatur.
+    if (HMAC(EVP_sha256(), key.data(), static_cast<int>(key.size()),
+             reinterpret_cast<const unsigned char*>(raw.data()), raw.size(),
+             digest, &digest_len) == nullptr ||
+        digest_len < 16) {
+        return {};
+    }
     return base64_encode(digest, 16);   // erste 128 Bit
 }
 
+// Signiert die Nachricht mit Schluessel und kid des Kontexts und haengt
+// das "auth"-Objekt an. Muss als LETZTER Schritt erfolgen: jede spaetere
+// Aenderung an Envelope oder Body macht die MAC ungueltig. Den Zaehler seq
+// fuehrt der Aufrufer (streng steigend pro Richtung).
 void sign(nlohmann::json& msg, const AuthContext& ctx, std::int64_t seq,
           Direction dir)
 {
@@ -129,6 +155,7 @@ void sign(nlohmann::json& msg, const AuthContext& ctx, std::int64_t seq,
                    {"mac", compute_mac(ctx.key, raw)}};
 }
 
+// Signatur pruefen (kid, seq-Format, MAC in konstanter Zeit); kein Replay-Check.
 VerifyResult verify(const nlohmann::json& msg, const AuthContext& ctx,
                     Direction dir)
 {
@@ -144,6 +171,7 @@ VerifyResult verify(const nlohmann::json& msg, const AuthContext& ctx,
     if (seq_it == auth_it->end() || !seq_it->is_number_integer()) {
         return {false, "bad_seq"};
     }
+    // MAC ueber die empfangene Nachricht neu berechnen und vergleichen.
     const std::int64_t seq = seq_it->get<std::int64_t>();
     const std::string raw = mac_input(msg, ctx, dir, kid, seq);
     const std::string expected = compute_mac(ctx.key, raw);
@@ -153,37 +181,6 @@ VerifyResult verify(const nlohmann::json& msg, const AuthContext& ctx,
         return {false, "mac_mismatch"};
     }
     return {true, "ok"};
-}
-
-std::vector<std::uint8_t> load_hmac_key_file(const std::string& path)
-{
-    std::ifstream stream(path);
-    if (!stream) {
-        throw std::runtime_error("fountain.hmac_key_file: cannot open " + path);
-    }
-    std::string hex;
-    for (char c = 0; stream.get(c);) {
-        if (!std::isspace(static_cast<unsigned char>(c))) {
-            hex += c;
-        }
-    }
-    if (hex.size() != 64) {
-        throw std::runtime_error(
-            "fountain.hmac_key_file: expected 64 hex chars in " + path);
-    }
-    auto nibble = [&path](char c) -> std::uint8_t {
-        if (c >= '0' && c <= '9') return static_cast<std::uint8_t>(c - '0');
-        if (c >= 'a' && c <= 'f') return static_cast<std::uint8_t>(c - 'a' + 10);
-        if (c >= 'A' && c <= 'F') return static_cast<std::uint8_t>(c - 'A' + 10);
-        throw std::runtime_error(
-            "fountain.hmac_key_file: invalid hex in " + path);
-    };
-    std::vector<std::uint8_t> key(32);
-    for (std::size_t i = 0; i < 32; i++) {
-        key[i] = static_cast<std::uint8_t>(
-            (nibble(hex[2 * i]) << 4) | nibble(hex[2 * i + 1]));
-    }
-    return key;
 }
 
 }  // namespace fountainer::protocol

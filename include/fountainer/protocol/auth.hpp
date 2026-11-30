@@ -1,4 +1,6 @@
-// Copyright (c) 2026 Melowsyne Unipessoal Lda, All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Melowsyne Unipessoal Lda
+// Author: Sascha G. Eurich <se@melowsyne.com>
 //
 // Fountain-v2.2-Nachrichtenauthentisierung (HMAC-SHA256) — Spiegel der
 // normativen Server-Seite fountain_proto/auth.py, verankert am Golden
@@ -31,12 +33,17 @@ struct AuthContext {
     std::string client_nonce;         // base64, aus dem hello des Geraets
 };
 
+// Nachricht ohne Envelope-Felder (Grundlage des MAC).
 nlohmann::json canonical_body(const nlohmann::json& msg);
+// SHA-256 (hex) der kanonischen Serialisierung von canonical_body(msg).
 std::string body_hash_hex(const nlohmann::json& msg);
 
 // 13 Felder, 0x1F-separiert, exakte Reihenfolge (AUTH-CONTRACT D.1).
 std::string mac_input(const nlohmann::json& msg, const AuthContext& ctx,
                       Direction dir, std::string_view kid, std::int64_t seq);
+
+// Standard-Base64 mit Padding.
+std::string base64_encode(const unsigned char* data, std::size_t len);
 
 // base64(HMAC-SHA256(key, raw)[0..15])
 std::string compute_mac(const std::vector<std::uint8_t>& key,
@@ -46,6 +53,8 @@ std::string compute_mac(const std::vector<std::uint8_t>& key,
 void sign(nlohmann::json& msg, const AuthContext& ctx, std::int64_t seq,
           Direction dir);
 
+// Ergebnis von verify(): ok plus maschinenlesbarer Grund fuer Logs und
+// Warnungen (nie Schluesselmaterial).
 struct VerifyResult {
     bool ok;
     std::string reason;   // "ok" | "missing_auth" | "kid_mismatch" |
@@ -60,6 +69,7 @@ VerifyResult verify(const nlohmann::json& msg, const AuthContext& ctx,
 // Instanz pro Verbindung.
 class AntiReplay {
 public:
+    // true und Zaehler uebernehmen, wenn seq groesser als der letzte Wert ist.
     bool check(std::int64_t seq)
     {
         if (seq <= last_) {
@@ -69,14 +79,12 @@ public:
         return true;
     }
 
+    // Zuletzt akzeptierte Sequenz; 0, solange noch nichts akzeptiert wurde
+    // (die erste gueltige Sequenz muss also >= 1 sein).
     std::int64_t last() const { return last_; }
 
 private:
     std::int64_t last_ = 0;
 };
-
-// Liest 64 Hex-Zeichen (+ optionaler Whitespace) -> 32 Bytes. Wirft
-// std::runtime_error OHNE Schluesselinhalt in der Meldung.
-std::vector<std::uint8_t> load_hmac_key_file(const std::string& path);
 
 }  // namespace fountainer::protocol
