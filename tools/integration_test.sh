@@ -81,8 +81,8 @@ ok "connect() == RUNNING, ConnectionInfo complete"
 
 echo "== 3. read-all =="
 out="$(cli read-all)" || fail "read-all"
-echo "${out}" | grep -q "^139 datapoints" || fail "read-all: not 139 datapoints"
-ok "read-all returns all 139 datapoints"
+echo "${out}" | grep -q "^124 datapoints" || fail "read-all: not 124 datapoints"
+ok "read-all returns all 124 datapoints"
 
 echo "== 4. write =="
 out="$(cli write Fon_Min_Pressure=2.2)" || fail "write"

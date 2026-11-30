@@ -125,10 +125,10 @@ double as_double(const DatapointValue& value)
 
 // Datapoints that are NEVER written automatically (command/network datapoints
 // and pump control — concept §26).
-// Fon_Pump_Command and Script_Command are self-clearing commands:
+// Fon_Pump_Command is a self-clearing command:
 // a write SWITCHES (5 = restart) and reads back as 0.
 const std::set<std::string> kNoWrite = {
-    "Network_Save", "Log_Command", "Fon_Pump_Command", "Script_Command",
+    "Network_Save", "Log_Command", "Fon_Pump_Command",
 };
 // Datapoints that are only written back with their CURRENT value
 // (section 6): the write path is checked without changing the device's

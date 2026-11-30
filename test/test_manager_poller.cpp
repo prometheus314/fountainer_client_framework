@@ -364,11 +364,9 @@ TEST_CASE("start_defaults maps the poll classes from the generated catalog")
             CHECK(name != "Backup_Password");
             CHECK(name != "Network_Save");
             CHECK(name != "Log_Command");
-            CHECK(name != "Web_Password");
-            CHECK(name != "Script_Command");
         }
     }
-    CHECK(polled == kDatapointCount - 6);
+    CHECK(polled == kDatapointCount - 4);
 
     // The names do not fit into one frame: the poller splits and counts
     // every partial request individually.
