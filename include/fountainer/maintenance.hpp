@@ -2,10 +2,9 @@
 // Copyright (c) 2026 Melowsyne Unipessoal Lda
 // Author: Sascha G. Eurich <se@melowsyne.com>
 //
-// Wartung und Diagnose (Konzept §15.2/§17). Gefaehrliche Operationen stehen
-// bewusst NICHT neben der normalen Pumpensteuerung und tragen deutliche
-// Namen. Diagnosekommandos (wd_fault, link_fault) muessen ueber
-// ClientOptions::enable_test_commands freigeschaltet werden.
+// Maintenance and diagnostics (concept §15.2/§17), deliberately separate from
+// normal pump control. Diagnostic commands (wd_fault, link_fault) require
+// ClientOptions::enable_test_commands.
 #pragma once
 
 #include <chrono>
@@ -18,8 +17,7 @@
 
 namespace fountainer {
 
-// Network_Save-Werte (Kommando-Datenpunkt, task_com.c):
-//   1 = persistieren, 2 = reboot, 3 = restore backup, 4 = trial reboot.
+// Values of the command datapoint Network_Save (task_com.c).
 enum class NetworkSaveAction : std::uint8_t {
     Persist = 1,
     Reboot = 2,
@@ -27,30 +25,25 @@ enum class NetworkSaveAction : std::uint8_t {
     TrialReboot = 4,
 };
 
-// Diagnosekommandos fuer Geraetetests (wd_fault, link_fault). Synchron:
-// nicht vom IO-Thread rufen. Die Dauer geht in Sekunden als duration_steps
-// an das Geraet.
+// Synchronous: do not call from the IO thread. The duration is sent to the
+// device in seconds as duration_steps.
 class DiagnosticsService {
 public:
-    // Liefert, ob Testkommandos aktuell freigeschaltet sind.
     using EnabledFn = std::function<bool()>;
 
-    // enabled wird bei jedem Aufruf abgefragt (ClientOptions::enable_test_commands).
+    // enabled is queried on every call.
     void bind(CommandService& commands, EnabledFn enabled);
 
-    // Beide: gesperrt -> InvalidState, Dauer <= 0 -> OutOfRange, ungebunden ->
-    // Internal (jeweils ohne Netzwerkzugriff).
+    // Both: disabled -> InvalidState, duration <= 0 -> OutOfRange, unbound ->
+    // Internal (each without network access).
 
-    // Injiziert einen Watchdog-Fault (blockiert den Messzyklus fuer die
-    // angegebene Dauer). NUR fuer Geraetetests.
+    // Blocks the measurement cycle for the duration. ONLY for device tests.
     Result<CommandResult> inject_watchdog_fault(std::chrono::seconds duration);
 
-    // Erzwingt POOR-Link fuer die angegebene Dauer. NUR fuer Geraetetests.
+    // Forces POOR link. ONLY for device tests.
     Result<CommandResult> force_poor_link(std::chrono::seconds duration);
 
 private:
-    // Gemeinsame Pruefungen (gebunden, freigeschaltet, Dauer > 0), dann
-    // CommandService::raw().
     Result<CommandResult> guarded(const char* command,
                                   std::chrono::seconds duration);
 
@@ -58,25 +51,19 @@ private:
     EnabledFn enabled_;
 };
 
-// Wartungsoperationen ueber den Kommando-Datenpunkt Network_Save plus
-// Zugang zu den Diagnosekommandos. Synchron (nicht vom IO-Thread);
-// ungebunden liefern die Methoden Internal.
+// Synchronous (not from the IO thread); unbound, the methods return Internal.
 class MaintenanceService {
 public:
-    // Verdrahtung durch den Client; reicht die Freigabe an diagnostics() weiter.
     void bind(DatapointManager& manager, CommandService& commands,
               DiagnosticsService::EnabledFn test_commands_enabled);
 
-    // Diagnosekommandos; nutzbar nur mit enable_test_commands.
     DiagnosticsService& diagnostics() noexcept { return diagnostics_; }
 
-    // Netzwerkkonfiguration persistieren (Network_Save = 1). Die
-    // destruktiven Varianten (2/3/4) sind absichtlich einzeln benannt.
+    // Network_Save = 1; the destructive variants are intentionally separate.
     Result<WriteResult> persist_network_config();
 
-    // DESTRUKTIV: Geraet boott neu bzw. faehrt den Trial-/Restore-Pfad.
-    // Schreibt den Wert von action ungefiltert auf Network_Save (auch
-    // Persist); eine Ablehnung zeigt WriteResult::applied() == false.
+    // DESTRUCTIVE: the device reboots or runs the trial/restore path. action
+    // goes to Network_Save unfiltered; a rejection shows applied() == false.
     Result<WriteResult> network_save_dangerous(NetworkSaveAction action);
 
 private:

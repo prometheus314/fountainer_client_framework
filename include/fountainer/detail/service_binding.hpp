@@ -2,10 +2,8 @@
 // Copyright (c) 2026 Melowsyne Unipessoal Lda
 // Author: Sascha G. Eurich <se@melowsyne.com>
 //
-// Die beiden Funktionstypen, ueber die der Client seine Services
-// (DatapointManager, CommandService, LogService, RawProtocol) an Session und
-// IO-Thread bindet — an EINER Stelle definiert; die Services fuehren sie nur
-// noch als Alias.
+// The two function types through which the client binds its services to
+// session and IO thread; the services only carry them as aliases.
 #pragma once
 
 #include <functional>
@@ -15,12 +13,12 @@
 
 namespace fountainer::detail {
 
-// Bruecke zur Session: Request absetzen (laeuft auf dem IO-Thread).
+// Bridge to the session: submit a request (runs on the IO thread).
 using SubmitFn =
     std::function<void(protocol::RequestSpec, protocol::ResponseHandler)>;
 
-// Synchrone Wrapper: uebergibt die Arbeit an den IO-Thread; liefert einen
-// Fehler, wenn vom IO-Thread selbst gerufen (Deadlock-Schutz im Client).
+// Synchronous wrappers: hands the work to the IO thread; returns an error
+// when called from the IO thread itself (deadlock guard in the client).
 using BlockingRunner = std::function<Status(std::function<void()>)>;
 
 }  // namespace fountainer::detail

@@ -2,15 +2,10 @@
 // Copyright (c) 2026 Melowsyne Unipessoal Lda
 // Author: Sascha G. Eurich <se@melowsyne.com>
 //
-// Fountain-v2.2-Nachrichtentabelle — HANDTRANSKRIPTION der normativen
-// Server-Tabelle fountain_proto/_messages.py (META, Z. 46-76). Bewusst kein
-// Include von Firmware-Headern und kein generierter Code: dieses Projekt
-// haelt die Spezifikation als eigene, saubere constexpr-Tabelle.
-// Bei Protokollaenderungen ZUERST dort abgleichen.
-//
-// Ergaenzung gegenueber der Server-META: die MENGE der erlaubten Antworten.
-// Ein einzelnes response-Feld reicht nicht, weil ota_check semantisch mit
-// ota_none ODER ota_available beantwortet werden darf (Konzept §3.5/§4 D).
+// Fountain v2.2 message table — HAND TRANSCRIPTION of the normative server
+// table fountain_proto/_messages.py (META); on protocol changes reconcile
+// there FIRST. Extended by the SET of allowed responses: ota_check may be
+// answered with ota_none OR ota_available (§3.5).
 #pragma once
 
 #include <array>
@@ -20,44 +15,37 @@
 
 namespace fountainer::protocol {
 
-// Envelope-Version "v": 2 fuer regulaere Nachrichten, 1 fuer die
-// Handshake-Familie (hello, hello_ack, protocol_mismatch).
+// Envelope version "v": 2 for regular messages, 1 for the handshake family
+// (hello, hello_ack, protocol_mismatch).
 inline constexpr int kWireVersion = 2;
 inline constexpr int kHandshakeVersion = 1;
 
-// Harte Empfangsgrenze der Firmware fuer EINEN Textframe
-// (LOCAL_MAX_FRAME_SIZE, local_buffer_pool.h) — groessere Frames beenden die
-// Session. Teil des Wire-Vertrags, deshalb hier und nicht im Transport.
+// Hard receive limit of the firmware for ONE text frame
+// (LOCAL_MAX_FRAME_SIZE, local_buffer_pool.h); larger ones end the session.
 inline constexpr std::size_t kMaxControlFrameBytes = 4096;
-// Im hello_ack ausgehandeltes Auth-Verfahren und sein Geltungsbereich,
-// sowie der Nachrichtentyp, mit dem das Geraet seinen Session-Proof (erster
-// signierter Frame) ueblicherweise liefert.
+// ota_check is the type with which the device delivers its session proof.
 inline constexpr std::string_view kAuthScheme = "hmac-sha256";
 inline constexpr std::string_view kAuthScope = "control";
 inline constexpr std::string_view kSessionProofMsg = "ota_check";
 
-// Richtung aus Sicht des Fountain-Protokolls: c2s = Geraet -> Fountain-Server
-// (also Geraet -> DIESES Programm; Rolleninversion, Konzept §3.1).
+// Direction from the Fountain protocol's point of view: c2s = device ->
+// Fountain server (i.e. device -> THIS program; role inversion, concept §3.1).
 enum class Direction { C2s, S2c };
 
-// Signaturpflicht eines Nachrichtentyps laut META: None = unsigniert,
-// Session = Session-Proof des Geraets, Control = HMAC-signierte
-// Control-Nachricht (alle von uns gesendeten Control-Typen werden signiert).
+// Session = the device's session proof, Control = HMAC-signed control
+// message.
 enum class AuthLevel { None, Session, Control };
 
-// Eine Zeile der Nachrichtentabelle. request = Typ erwartet eine Antwort;
-// responses/response_count nennen die dafuer erlaubten Antworttypen.
+// request = type expects a response from responses[0..response_count).
 struct MessageMeta {
     std::string_view name;
     Direction direction;
-    int wire;                     // 1 = Handshake-Familie, sonst 2
+    int wire;                     // 1 = handshake family, otherwise 2
     AuthLevel auth;
     bool request;
-    std::array<std::string_view, 2> responses;   // erlaubte Antworttypen
+    std::array<std::string_view, 2> responses;   // allowed response types
     std::uint8_t response_count;
 
-    // true, wenn type einer der erlaubten Antworttypen ist (bei
-    // response_count == 0 immer false).
     [[nodiscard]] constexpr bool accepts_response(std::string_view type) const
     {
         for (std::uint8_t i = 0; i < response_count; ++i) {
@@ -67,8 +55,6 @@ struct MessageMeta {
     }
 };
 
-// Die Tabelle selbst. Spalten: Name, Richtung, Wire-Version, Auth-Stufe,
-// Request-Flag, erlaubte Antworten, Anzahl der Antworten.
 inline constexpr std::array<MessageMeta, 22> kMessages = {{
     {"hello",             Direction::C2s, 1, AuthLevel::None,    true,  {"hello_ack", ""},                 1},
     {"hello_ack",         Direction::S2c, 1, AuthLevel::None,    false, {"", ""},                          0},
@@ -94,8 +80,7 @@ inline constexpr std::array<MessageMeta, 22> kMessages = {{
     {"log_ack_result",    Direction::C2s, 2, AuthLevel::None,    false, {"", ""},                          0},
 }};
 
-// nullptr, wenn der Typ unbekannt ist (unbekannte Typen werden im Betrieb
-// ignoriert — Vorwaertskompatibilitaet).
+// nullptr for an unknown type (ignored in operation — forward compatible).
 constexpr const MessageMeta* find_meta(std::string_view name)
 {
     for (const auto& meta : kMessages) {

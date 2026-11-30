@@ -2,20 +2,13 @@
 // Copyright (c) 2026 Melowsyne Unipessoal Lda
 // Author: Sascha G. Eurich <se@melowsyne.com>
 //
-// DatapointPoller (Konzept §13): EIN Scheduler statt eines Timers pro Datenpunkt.
-//
-//   - faellige Datenpunkte werden pro Tick gesammelt und zu wenigen
-//     dp_read-Requests gebuendelt (Coalescing),
-//   - Requests laufen mit Prioritaet Polling — Benutzeraktionen ueberholen,
-//   - das Rate-Budget des Dispatchers haelt die Firmwaregrenze (5 Frames/s)
-//     ein; der Poller stapelt nichts auf (in-flight ⇒ skip, §13.7),
-//   - Deadlines kommen aus dem geplanten Zeitraster, verpasste Zyklen
-//     werden uebersprungen, nicht nachgeholt (§13.8),
-//   - ist laenger nichts gesendet worden, erzeugt der Poller einen
-//     Fountain-Keepalive (dp_read System_Uptime), weil die Firmware nur
-//     EMPFANGENE Textframes gegen ihr 300-s-Idle-Timeout zaehlt (§21.1).
-//
-// Bewusst ohne eigenen Timer: der Client ruft tick(now) auf dem IO-Thread.
+// DatapointPoller (concept §13): ONE scheduler instead of one timer per
+// datapoint. Due points are batched per tick into a few dp_read (priority
+// Polling); while a read is still in flight they are skipped, not stacked
+// (§13.7), and missed cycles are not made up (§13.8). If nothing has been
+// sent for a while, a Fountain keepalive (dp_read System_Uptime) goes out —
+// the firmware counts only RECEIVED text frames against its 300 s idle
+// timeout (§21.1). No own timer: the client calls tick(now) on the IO thread.
 #pragma once
 
 #include <chrono>
@@ -29,132 +22,104 @@
 
 namespace fountainer {
 
-// Zaehler des Pollers seit seiner Erzeugung (werden nie zurueckgesetzt).
+// Never reset.
 struct PollStats {
-    std::uint64_t cycles = 0;             // Ticks mit mindestens einem Request
-    // Abgesetzte dp_read-Requests (ohne Keepalives).
+    std::uint64_t cycles = 0;             // ticks with at least one request
+    // Excluding keepalives.
     std::uint64_t requests = 0;
-    std::uint64_t coalesced_points = 0;   // Punkte, die sich einen Request teilen
-    // Faellige Punkte, die ausgelassen wurden, weil ihr voriger Read noch lief.
+    std::uint64_t coalesced_points = 0;   // points sharing a request
+    // Due points skipped because their previous read was still in flight.
     std::uint64_t skipped_inflight = 0;
-    std::uint64_t missed_deadlines = 0;   // uebersprungene Zyklen
-    // Angestossene Fountain-Keepalives.
+    std::uint64_t missed_deadlines = 0;   // skipped cycles
     std::uint64_t keepalives = 0;
-    // Fehlgeschlagene Poll-Requests (Keepalive-Fehler zaehlen nicht mit).
+    // Keepalive failures are not counted.
     std::uint64_t failures = 0;
 };
 
-// Zyklisches Lesen ueber den DatapointManager; Ergebnisse landen in dessen
-// Cache (Quelle PeriodicPoll) und loesen Subscriptions aus. Konfiguration,
-// Lebenszyklus und stats() sind threadsicher (interner Mutex); tick()
-// gehoert auf den IO-Thread. Der Manager muss den Poller ueberleben, und
-// der Poller muss leben, bis seine laufenden Reads abgeschlossen sind.
+// Results land in the manager's cache (source PeriodicPoll). Thread-safe
+// except for tick() (IO thread). The manager must outlive the poller, the
+// poller its in-flight reads.
 class DatapointPoller {
 public:
-    // Monotone Uhr des Zeitrasters.
     using Clock = std::chrono::steady_clock;
     using TimePoint = Clock::time_point;
 
-    // Startet angehalten und ohne Eintraege; erst start()/start_defaults()
-    // aktiviert das Polling.
+    // Starts stopped; only start()/start_defaults() activates polling.
     explicit DatapointPoller(DatapointManager& manager);
     ~DatapointPoller();
     DatapointPoller(const DatapointPoller&) = delete;
     DatapointPoller& operator=(const DatapointPoller&) = delete;
 
-    // ------------------------------------------------------------------
-    // Konfiguration (vor oder nach start() erlaubt)
-    // ------------------------------------------------------------------
+    // --- Configuration (allowed before or after start()) ---
 
-    // Traegt die Datenpunkte mit festem Intervall ein bzw. aendert ihr
-    // Intervall (ein once()-Eintrag wird dabei zum zyklischen). Das Raster
-    // wird neu aufgesetzt: beim naechsten Tick sind alle Eintraege faellig.
+    // May change the interval (once() becomes cyclic) and resets the timing
+    // grid: on the next tick all entries are due.
     template <ReadableDatapoint... DP>
     void every(std::chrono::milliseconds interval, const DP&... datapoints)
     {
         (add(std::string(datapoints.name), interval), ...);
     }
 
-    // Dynamische Variante: unbekannte/nicht lesbare Namen -> Fehler, dann
-    // wird KEIN Name uebernommen. Intervall 0 = bei jedem Tick (ca. 100 ms).
+    // Dynamic variant: unknown/unreadable names -> error, and then NO name
+    // is added. Interval 0 = on every tick (approx. 100 ms).
     Status every(std::chrono::milliseconds interval,
                  const std::vector<std::string>& names);
 
-    // Einmalig nach start() bzw. nach jedem Reconnect-Resync.
+    // Once after start() and after every reconnect resync.
     template <ReadableDatapoint... DP>
     void once(const DP&... datapoints)
     {
         (add_once(std::string(datapoints.name)), ...);
     }
 
-    // Entfernt die Datenpunkte aus dem Zeitplan (auch once()-Eintraege);
-    // unbekannte Eintraege werden ignoriert.
+    // Also once() entries; unknown entries are ignored.
     template <AnyDatapoint... DP>
     void disable(const DP&... datapoints)
     {
         (remove(std::string(datapoints.name)), ...);
     }
 
-    // Poll-Klassen-Defaults aus dem generierten Katalog aktivieren
-    // (Realtime 1 s, Status 5 s, Config 60 s, OnConnect einmal; §13.3).
-    // Ueberschreibt vorhandene Eintraege dieser Punkte und ruft start().
+    // Poll-class defaults (Realtime 1 s, Status 5 s, Config 60 s, OnConnect
+    // once; §13.3). Overwrites existing entries and calls start().
     void start_defaults();
 
-    // Intervall einer Poll-Klasse; wirkt beim naechsten start_defaults(),
-    // nicht auf bereits eingetragene Punkte.
+    // Applies at the next start_defaults(), not to points already registered.
     void set_class_interval(PollClass poll_class, std::chrono::milliseconds interval);
 
-    // Fountain-Keepalive-Intervall (0 = aus). Default 240 s — unter dem
-    // 300-s-Idle-Timeout der Firmware.
+    // 0 = off. Default 240 s — below the firmware's 300 s idle timeout.
     void set_keepalive(std::chrono::seconds interval);
 
-    // ------------------------------------------------------------------
-    // Lebenszyklus
-    // ------------------------------------------------------------------
-
-    // Schaltet das Polling ein, hebt eine Pause auf und setzt das Raster
-    // neu auf (alles sofort faellig).
+    // Also lifts a pause; resets the timing grid (everything due at once).
     void start();
-    // Haelt an, ohne den Zeitplan zu verwerfen (auch kein Keepalive).
+    // Schedule is kept; no keepalive either.
     void pause();
-    // Hebt die Pause auf und setzt das Raster neu auf; startet einen
-    // gestoppten Poller nicht.
+    // Does not start a stopped poller.
     void resume();
-    // Schaltet das Polling ab; Zeitplan, once-Marker und Statistik bleiben.
+    // Schedule, once markers and statistics are kept.
     void stop();
 
-    // true nur, wenn gestartet UND nicht pausiert.
+    // true only if started AND not paused.
     [[nodiscard]] bool running() const noexcept;
 
-    // Nach Reconnect: Raster neu aufsetzen, OnConnect-Punkte erneut lesen.
+    // After a reconnect: reset the timing grid, re-read OnConnect points.
     void on_reconnected();
 
-    // Kopie der Zaehler (threadsicher).
     [[nodiscard]] PollStats stats() const;
 
-    // Vom Client auf dem IO-Thread getrieben. last_tx = letzter gesendeter
-    // Frame der Session (fuer die Keepalive-Entscheidung).
-    // Sammelt die faelligen Punkte und liest sie in Requests zu hoechstens
-    // 100 Namen (Prioritaet Polling). Ist nichts faellig und last_tx zu alt,
-    // geht stattdessen der Keepalive raus. Gestoppt/pausiert: No-op.
+    // On the IO thread; last_tx = last frame sent by the session. Reads the
+    // due points in requests of at most 100 names; if nothing is due and
+    // last_tx is too old, the keepalive goes out. Paused: no-op.
     void tick(TimePoint now, TimePoint last_tx);
 
-    // Naechster relevanter Zeitpunkt (fuer die Timerprogrammierung des
-    // Clients); TimePoint::max() wenn nichts ansteht.
+    // For programming the client's timer; max() = nothing pending.
     [[nodiscard]] TimePoint next_deadline(TimePoint now) const;
 
 private:
-    // Ungepruefte Eintragspflege hinter every()/once()/disable().
-    // Traegt name zyklisch ein bzw. aendert das Intervall; Raster neu.
     void add(std::string name, std::chrono::milliseconds interval);
-    // Traegt name als Einmal-Lesung ein; Raster neu.
     void add_once(std::string name);
-    // Entfernt name aus dem Zeitplan; unbekannte Namen sind ein No-op.
     void remove(const std::string& name);
 
-    // Sendeschritt von tick(): Keepalive als dp_read System_Uptime.
     void send_keepalive();
-    // Sendeschritt von tick(): faellige Namen in Bloecken als dp_read.
     void send_poll_requests(const std::vector<std::string>& due);
 
     struct Impl;

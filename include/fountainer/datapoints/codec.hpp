@@ -2,16 +2,11 @@
 // Copyright (c) 2026 Melowsyne Unipessoal Lda
 // Author: Sascha G. Eurich <se@melowsyne.com>
 //
-// Umsetzung zwischen Wire-JSON und typisierten Datenpunktwerten.
-// Der Codec ist die EINZIGE Stelle, die den Wire-Vertrag kennt:
-//
-//   BOOL              -> JSON true/false          (kein 0/1!)
-//   U8/ENUM/I8/...    -> JSON-Number
-//   U64               -> 16-stelliger HEX-STRING  (datapoints.c)
-//   STR               -> JSON-String, < 64 Bytes
-//
-// Clientseitige Validierung ist eine Vorpruefung fuer schnelles Feedback —
-// autoritativ bleibt immer die Firmware (Konzept §11.7).
+// Conversion between wire JSON and typed datapoint values — the ONLY place
+// that knows the wire contract: BOOL -> true/false (no 0/1!), numeric
+// types/ENUM -> Number, U64 -> 16-digit HEX STRING (datapoints.c),
+// STR -> String < 64 bytes. Validation is only a pre-check; the firmware
+// remains authoritative (concept §11.7).
 #pragma once
 
 #include <cstdint>
@@ -25,41 +20,37 @@
 
 namespace fountainer {
 
-// Dynamischer Wert fuer Tools/GUI/Backend (Konzept §10.5). Die typisierte
-// API bleibt der Default-Weg.
+// Dynamic value for tools/GUI/backend (concept §10.5).
 using DatapointValue = std::variant<bool, std::uint8_t, std::uint16_t,
                                     std::uint32_t, std::uint64_t, std::int8_t,
                                     std::int16_t, std::int32_t, float,
                                     std::string>;
 
-// Wert als double (bool wird zu 0/1); Strings haben keinen Zahlenwert.
+// bool becomes 0/1; strings have no numeric value.
 [[nodiscard]] std::optional<double> numeric_of(const DatapointValue& value);
 
-// Welche Variante gehoert laut Deskriptor zu diesem Datenpunkt?
+// Variant index for the wire type.
 [[nodiscard]] std::size_t value_index_for(DatapointType type) noexcept;
 
-// Wire-JSON -> Wert. Fehler: TypeMismatch (falsche JSON-Art oder unparsbarer
-// U64-String), OutOfRange (Zahl passt nicht in den Wire-Typ, z. B. 300 in
-// U8). Die Katalog-Grenzen min/max werden hier NICHT geprueft — gelesene
-// Werte duerfen ausserhalb liegen (z. B. nach Firmware-Update).
+// Errors: TypeMismatch (wrong JSON kind, unparsable U64 string), OutOfRange
+// (does not fit the wire type). Catalog limits min/max are NOT checked
+// here — values read may lie outside them.
 [[nodiscard]] Result<DatapointValue> value_from_json(
     const DatapointDescriptor& descriptor, const nlohmann::json& json);
 
-// Wert -> Wire-JSON. Setzt voraus, dass der Wert zum Deskriptor passt
-// (validate() vorher aufrufen).
+// Assumes the value matches the descriptor (validate() first).
 [[nodiscard]] nlohmann::json value_to_json(const DatapointDescriptor& descriptor,
                                            const DatapointValue& value);
 
-// Typ, Wertebereich und Stringlaenge gegen den Deskriptor pruefen.
+// Checks type, value range and string length against the descriptor.
 [[nodiscard]] Status validate(const DatapointDescriptor& descriptor,
                               const DatapointValue& value);
 
-// Menschenlesbar fuer CLI/Logs (nutzt unit/decimals aus den Annotationen).
+// Uses unit/decimals from the annotations.
 [[nodiscard]] std::string to_display_string(const DatapointDescriptor& descriptor,
                                             const DatapointValue& value);
 
-// Typisierten Wert in die Variante heben; prueft, dass der C++-Typ zum
-// Wire-Typ des Datenpunkts passt.
+// TypeMismatch if the C++ type does not match the datapoint's wire type.
 template <typename T>
 [[nodiscard]] Result<DatapointValue> make_value(const DatapointDescriptor& descriptor,
                                                 T value)
@@ -81,7 +72,7 @@ template <typename T>
     return boxed;
 }
 
-// Wert aus der Variante holen — liefert TypeMismatch statt zu werfen.
+// Returns TypeMismatch instead of throwing.
 template <typename T>
 [[nodiscard]] Result<T> value_cast(const DatapointValue& value)
 {

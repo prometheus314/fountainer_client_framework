@@ -2,18 +2,9 @@
 // Copyright (c) 2026 Melowsyne Unipessoal Lda
 // Author: Sascha G. Eurich <se@melowsyne.com>
 //
-// DatapointRestoreGuard (Konzept §25.4): sichert VOR einem Test die
-// Baseline einer schreibbaren Auswahl und restauriert sie beim Verlassen
-// des Scopes — auch im Fehler-/Exceptionpfad (best effort).
-//
-//   auto guard = DatapointRestoreGuard::capture(client.datapoints(),
-//                                              {"Fon_Min_Pressure", ...});
-//   if (!guard) ...;              // Baseline-Read fehlgeschlagen
-//   ... Testschreibzugriffe ...
-//   auto restored = guard->restore();   // explizit, mit Ergebnispruefung
-//
-// Ohne explizites restore() restauriert der Destruktor; dismiss() beendet
-// ohne Restore (z. B. wenn die Werte absichtlich bleiben sollen).
+// DatapointRestoreGuard (concept §25.4): saves the baseline of a writable
+// selection BEFORE a test and restores it on leaving the scope (best
+// effort, also on the exception path); dismiss() ends without a restore.
 #pragma once
 
 #include <string>
@@ -23,56 +14,44 @@
 
 namespace fountainer {
 
-// Scope-Guard um eine gesicherte Baseline. Nur verschiebbar; der Manager
-// muss den Guard ueberleben. restore() und der Destruktor schreiben
-// synchron und duerfen deshalb nicht auf dem IO-Thread laufen.
+// Move-only; the manager must outlive the guard. restore() and the
+// destructor write synchronously — not on the IO thread.
 class DatapointRestoreGuard {
 public:
-    // Liest die Baseline SOFORT (synchron; nicht vom IO-Thread rufen).
-    // Nicht schreibbare oder unbekannte Namen sind ein Fehler — eine
-    // Baseline, die sich nicht restaurieren laesst, waere wertlos.
-    // Ebenso ein Fehler: das Geraet liefert einen angefragten Punkt nicht.
+    // Reads the baseline IMMEDIATELY (synchronous; not from the IO thread).
+    // Errors: non-writable or unknown names, or the device does not return
+    // a point.
     static Result<DatapointRestoreGuard> capture(DatapointManager& manager,
                                                  std::vector<std::string> names);
 
-    // Alle schreibbaren RW-Datenpunkte ausser den uebergebenen Ausnahmen
-    // (z. B. Kommando-Punkte wie Network_Save/Log_Command).
-    // Punkte, die das Geraet nicht liefert (aeltere Firmware), werden hier
-    // uebergangen statt als Fehler gemeldet.
+    // All RW datapoints except exclude (e.g. Network_Save/Log_Command).
+    // Points the device does not return (older firmware) are skipped.
     static Result<DatapointRestoreGuard> capture_all_writable(
         DatapointManager& manager, std::vector<std::string> exclude = {});
 
-    // Restauriert, falls noch scharf; ein Fehlschlag oder eine Ablehnung
-    // wird nur geloggt (Kategorie RESTORE).
+    // Restores if still armed; a failure is only logged (RESTORE).
     ~DatapointRestoreGuard();
 
-    // Verschieben uebertraegt Baseline und Scharfschaltung; die Quelle ist
-    // danach entschaerft.
     DatapointRestoreGuard(DatapointRestoreGuard&& other) noexcept;
-    // Wie oben; restauriert zuvor die eigene, noch scharfe Baseline
-    // (blockierend, Fehlschlag wird nur geloggt).
+    // First restores its own still-armed baseline (blocking).
     DatapointRestoreGuard& operator=(DatapointRestoreGuard&& other) noexcept;
     DatapointRestoreGuard(const DatapointRestoreGuard&) = delete;
     DatapointRestoreGuard& operator=(const DatapointRestoreGuard&) = delete;
 
-    // Baseline atomar zurueckschreiben; danach ist der Guard entschaerft.
-    // Entschaerft auch bei Fehler oder Ablehnung (kein zweiter Versuch im
-    // Destruktor); eine Ablehnung zeigt applied() == false.
+    // Atomic; disarms even on error or rejection (no second attempt in the
+    // destructor). A rejection shows applied() == false.
     Result<WriteResult> restore();
 
-    // Entschaerfen ohne Restore.
     void dismiss() noexcept { armed_ = false; }
 
-    // true, solange der Destruktor noch restaurieren wuerde.
     [[nodiscard]] bool armed() const noexcept { return armed_; }
-    // Die beim capture() gelesenen Werte (nur vom Geraet gelieferte Punkte).
+    // Only points returned by the device.
     [[nodiscard]] const DatapointSnapshot& baseline() const noexcept
     {
         return baseline_;
     }
 
 private:
-    // Nur ueber capture() erreichbar; erzeugt einen scharfen Guard.
     DatapointRestoreGuard(DatapointManager& manager, DatapointSnapshot baseline)
         : manager_(&manager), baseline_(std::move(baseline)), armed_(true)
     {

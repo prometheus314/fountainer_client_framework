@@ -2,18 +2,11 @@
 // Copyright (c) 2026 Melowsyne Unipessoal Lda
 // Author: Sascha G. Eurich <se@melowsyne.com>
 //
-// DatapointManager (Konzept §11): Katalogzugriff, Read/Write, Cache,
-// Readback-Verarbeitung, Push-Reports, Staging/Commit, Subscriptions.
-// Er besitzt KEINE Timerlogik — zyklisches Polling macht DatapointPoller.
-//
-// Begriffsdisziplin (Konzept §11.5):
-//   read()    Netzwerk           cached()   nur lokaler Cache
-//   stage()   lokale Absicht     commit()   staged Werte atomar schreiben
-//
-// Threading: Die async_*-Methoden und ingest_* laufen auf dem IO-Thread des
-// Clients. Die synchronen Methoden blockieren und duerfen deshalb NICHT aus
-// Callbacks (IO-Thread) gerufen werden — der Client erkennt das und liefert
-// dann InvalidState statt Deadlock.
+// DatapointManager (concept §11): read/write, cache, staging/commit,
+// subscriptions; cyclic polling is done by DatapointPoller. read() = network,
+// cached() = cache only, stage() = local intent, commit() = atomic write.
+// Threading: async_*/ingest_* run on the IO thread; the synchronous methods
+// block and return InvalidState when called from the IO thread.
 #pragma once
 
 #include <functional>
@@ -33,7 +26,6 @@
 
 namespace fountainer {
 
-// Cache-/Wertaenderung fuer Subscriptions (Konzept §14).
 struct AnyDatapointChange {
     const DatapointDescriptor* descriptor = nullptr;
     DatapointValue value{};
@@ -42,8 +34,7 @@ struct AnyDatapointChange {
     std::chrono::steady_clock::time_point received_at{};
 };
 
-// Typisierte Form von AnyDatapointChange fuer subscribe(). old_value fehlt
-// beim ersten Wert eines Datenpunkts.
+// old_value is absent for a datapoint's first value.
 template <typename T>
 struct DatapointChange {
     T value;
@@ -52,59 +43,45 @@ struct DatapointChange {
     std::chrono::steady_clock::time_point received_at;
 };
 
-// Zentrale Datenpunkt-API des Clients. Cache, Staging und Subscriptions
-// sind durch einen internen Mutex geschuetzt und von jedem Thread nutzbar.
+// Cache, staging and subscriptions are mutex-protected (any thread).
 class DatapointManager {
 public:
-    // Bruecke zur Session bzw. zum IO-Thread (siehe service_binding.hpp).
     using SubmitFn = detail::SubmitFn;
     using BlockingRunner = detail::BlockingRunner;
 
-    // Ergebnis-Callbacks der async_-Methoden; genau ein Aufruf — auf dem
-    // IO-Thread, bei lokal erkannten Eingabefehlern direkt im Aufrufer.
+    // Result callbacks of the async_ methods; exactly one call — on the IO
+    // thread, or directly in the caller for input errors detected locally.
     using ReadCompletion = std::function<void(Result<DatapointSnapshot>)>;
     using WriteCompletion = std::function<void(Result<WriteResult>)>;
 
-    // Leerer Cache, noch ungebunden: bis bind() liefern die synchronen
-    // Methoden Internal, die async_-Methoden duerfen nicht gerufen werden.
+    // Until bind() the synchronous methods return Internal; the async_
+    // methods must not be called.
     DatapointManager();
     ~DatapointManager();
     DatapointManager(const DatapointManager&) = delete;
     DatapointManager& operator=(const DatapointManager&) = delete;
 
-    // Verdrahtung durch den Client: submit reicht Requests an die Session,
-    // runner traegt die synchronen Wrapper. Einmalig vor dem ersten Request.
     void bind(SubmitFn submit, BlockingRunner runner);
 
-    // ------------------------------------------------------------------
-    // Asynchrone Kern-API (IO-Thread-sicher)
-    // ------------------------------------------------------------------
+    // --- Asynchronous core API (IO-thread-safe) ---
 
-    // Explizite Namensliste; leere Liste ist ein Fehler (die Firmware wuerde
-    // lokal nur die VOLATILE-Punkte liefern — Konzept §12).
-    // Fehler ohne Netzwerk: EmptySelection, UnknownDatapoint. Bei Erfolg
-    // sind die Werte bereits im Cache (mit source) und geaenderte Werte an
-    // die Subscriptions gemeldet, bevor completion laeuft.
+    // An empty list is an error (the firmware would locally return only the
+    // VOLATILE points, §12). Without network: EmptySelection, UnknownDatapoint.
+    // Values are cached and reported to subscriptions before completion runs.
     void async_read(std::vector<std::string> names, DatapointSource source,
                     protocol::OperationPriority priority, ReadCompletion completion,
                     std::string coalesce_key = {});
 
-    // Liest den gesamten Katalog in EINEM dp_read mit allen Namen
-    // (Prioritaet InteractiveRead; wartende read_all werden zusammengelegt).
+    // ONE dp_read with all names; pending read_all calls are coalesced.
     void async_read_all(ReadCompletion completion);
 
-    // Atomarer dp_write aller Werte (Prioritaet InteractiveControl). Vorab
-    // changes.validate(); dessen Fehler kommt ohne Netzwerk. Eine Ablehnung
-    // durch das Geraet ist ein WriteResult mit applied() == false. Der
-    // Readback landet im Cache. changes wird nur waehrend des Aufrufs gelesen.
+    // Atomic dp_write. A changes.validate() error comes back without network;
+    // a rejection by the device is a WriteResult with applied() == false.
     void async_write(const DatapointWriteSet& changes, WriteCompletion completion);
 
-    // ------------------------------------------------------------------
-    // Synchrone Convenience-API (nicht vom IO-Thread!)
-    // ------------------------------------------------------------------
+    // --- Synchronous convenience API (not from the IO thread!) ---
 
-    // Liest einen Datenpunkt vom Geraet und liefert ihn typisiert. Fehler:
-    // Transport/Timeout, UnknownDatapoint (Geraet lieferte ihn nicht),
+    // Errors: transport/timeout, UnknownDatapoint (device did not return it),
     // TypeMismatch.
     template <ReadableDatapoint DP>
     Result<typename DP::value_type> read(const DP& datapoint)
@@ -114,7 +91,7 @@ public:
         return snapshot->get(datapoint);
     }
 
-    // Mehrere Datenpunkte in EINEM Request.
+    // Several datapoints in ONE request.
     template <ReadableDatapoint... DP>
         requires(sizeof...(DP) > 1)
     Result<DatapointSnapshot> read(const DP&... datapoints)
@@ -122,18 +99,14 @@ public:
         return read_names({std::string(datapoints.name)...});
     }
 
-    // Synchrones async_read() mit Quelle ExplicitRead, Prioritaet
-    // InteractiveRead. Vom Geraet nicht gelieferte Namen fehlen im Snapshot.
+    // Names the device did not return are missing from the snapshot.
     Result<DatapointSnapshot> read_names(std::vector<std::string> names);
-    // Synchrones async_read_all(): kompletter Katalog in einem Request.
     Result<DatapointSnapshot> read_all();
 
-    // Dynamische Laufzeit-API (Konzept §10.5) — zweiter Layer, nicht Default.
-    // Liest einen Punkt per Wire-Name; UnknownDatapoint, wenn der Name nicht
-    // im Katalog steht oder das Geraet ihn nicht liefert.
+    // Dynamic, by wire name (concept §10.5); UnknownDatapoint if the name is
+    // not in the catalog or the device does not return it.
     Result<DatapointValue> read(std::string_view name);
 
-    // Schreibt einen einzelnen Datenpunkt (dp_write mit einem Eintrag).
     template <WritableDatapoint DP>
     Result<WriteResult> write(const DP& datapoint, typename DP::value_type value)
     {
@@ -142,19 +115,14 @@ public:
         return write(changes);
     }
 
-    // Synchrones async_write(): mehrere Punkte atomar.
     Result<WriteResult> write(const DatapointWriteSet& changes);
-    // Dynamisch per Wire-Name; prueft vorab Name, Schreibbarkeit und Typ
-    // (UnknownDatapoint, ReadOnlyDatapoint, TypeMismatch).
+    // Dynamic: UnknownDatapoint, ReadOnlyDatapoint, TypeMismatch without network.
     Result<WriteResult> write(std::string_view name, DatapointValue value);
 
-    // ------------------------------------------------------------------
-    // Cache (rein lokal, nie Netzwerk)
-    // ------------------------------------------------------------------
+    // --- Cache (purely local, never network) ---
 
-    // Letzter bekannter Wert, typisiert. nullopt, wenn noch nie empfangen
-    // (oder der Cachewert einen anderen Typ traegt). quality beachten: nach
-    // einem Verbindungsverlust sind Werte Stale.
+    // nullopt if never received. Mind quality: after a connection loss
+    // values are Stale.
     template <ReadableDatapoint DP>
     [[nodiscard]] std::optional<CachedDatapoint<typename DP::value_type>> cached(
         const DP& datapoint) const
@@ -168,18 +136,13 @@ public:
             raw->report_sequence};
     }
 
-    // Dynamische Variante per Wire-Name; nullopt, wenn noch nie empfangen.
     [[nodiscard]] std::optional<CachedValue> cached_raw(std::string_view name) const;
-    // Kopie aller bisher empfangenen Werte (auch Stale), ohne Metadaten.
+    // Includes Stale values, without metadata.
     [[nodiscard]] DatapointSnapshot cached_snapshot() const;
 
-    // ------------------------------------------------------------------
-    // Staging/Commit fuer Konfigurationseditoren (Konzept §11.6)
-    // ------------------------------------------------------------------
+    // --- Staging/commit for configuration editors (concept §11.6) ---
 
-    // Merkt eine geplante Aenderung lokal vor (kein Netzwerk); ein erneutes
-    // stage() desselben Punkts ersetzt den Wert. Wertebereiche prueft erst
-    // validate_staged() bzw. commit().
+    // No network; value ranges are only checked by validate_staged()/commit().
     template <WritableDatapoint DP>
     Status stage(const DP& datapoint, typename DP::value_type value)
     {
@@ -187,44 +150,32 @@ public:
                                                  std::move(value)));
     }
 
-    // Dynamisch per Wire-Name. Fehler: UnknownDatapoint, ReadOnlyDatapoint,
-    // TypeMismatch.
+    // Errors: UnknownDatapoint, ReadOnlyDatapoint, TypeMismatch.
     Status stage(std::string_view name, DatapointValue value);
-    // true, solange vorgemerkte Aenderungen auf commit()/discard warten.
     [[nodiscard]] bool has_staged_changes() const;
 
-    // Prueft Einzelwert- UND Cross-Field-Constraints (Spiegel von
-    // dp_constraints_ok() der Firmware); fehlende Operanden kommen aus dem
-    // Cache. Vorvalidierung — autoritativ bleibt die Firmware (§11.7).
+    // Single-value AND cross-field constraints; missing operands come from
+    // the cache. Pre-validation only (§11.7).
     [[nodiscard]] Status validate_staged() const;
-    // Nur die Cross-Field-Regeln fuer ein WriteSet (Rest aus dem Cache);
-    // Einzelwertgrenzen prueft DatapointWriteSet::validate().
+    // Only the cross-field rules (the rest from the cache).
     [[nodiscard]] Status validate_constraints(const DatapointWriteSet& changes) const;
-    // Schreibt alle vorgemerkten Werte als EINEN atomaren dp_write
-    // (synchron, nicht vom IO-Thread). Nichts vorgemerkt -> EmptySelection.
-    // Das Staging wird nur nach "applied" geleert; bei Ablehnung oder
-    // Fehler bleibt es stehen. Geprueft werden hier nur die Einzelwerte;
-    // die Cross-Field-Regeln vorab mit validate_staged() pruefen.
+    // ONE atomic dp_write (synchronous, not from the IO thread). Nothing staged
+    // -> EmptySelection. Staging is only cleared after "applied". Checks single
+    // values only; check cross-field rules beforehand with validate_staged().
     Result<WriteResult> commit();
-    // Verwirft alle vorgemerkten Aenderungen ohne Netzwerkzugriff.
     void discard_staged();
 
-    // ------------------------------------------------------------------
-    // Subscriptions (Konzept §14) — Cacheaenderungen, Zustellung ausserhalb
-    // jedes internen Locks.
-    // ------------------------------------------------------------------
+    // --- Subscriptions (concept §14), delivery without an internal lock ---
 
-    // Ruft callback(DatapointChange<T>) bei jeder WERTAENDERUNG des
-    // Datenpunkts im Cache (auch beim ersten Wert), egal aus welcher Quelle;
-    // ein erneut empfangener gleicher Wert meldet nichts. Der Callback
-    // laeuft auf dem Thread, der den Wert einspeist (Client: IO-Thread).
+    // Reports every VALUE CHANGE in the cache (including the first value),
+    // whatever the source. The callback runs on the ingesting thread (client:
+    // IO thread).
     template <ReadableDatapoint DP, typename Callback>
     Subscription subscribe(const DP& datapoint, Callback&& callback)
     {
         return subscribe_raw(
             datapoint.name,
-            // Adapter: dynamische Aenderung -> typisierter Callback; Werte
-            // mit unpassendem Typ werden nicht zugestellt.
+            // Values of a mismatched type are not delivered.
             [cb = std::forward<Callback>(callback)](const AnyDatapointChange& change) {
                 using T = typename DP::value_type;
                 if (const T* typed = std::get_if<T>(&change.value)) {
@@ -240,33 +191,26 @@ public:
             });
     }
 
-    // Dynamische Variante per Wire-Name. Der Name wird nicht gegen den
-    // Katalog geprueft; ein leerer Name abonniert alle Datenpunkte.
+    // The name is not checked against the catalog; empty = all datapoints.
     Subscription subscribe_raw(std::string_view name,
                                std::function<void(const AnyDatapointChange&)> cb);
-    // Aenderungen ALLER Datenpunkte (z. B. fuer Logger/GUI-Tabellen).
     Subscription subscribe_all(std::function<void(const AnyDatapointChange&)> cb);
 
-    // ------------------------------------------------------------------
-    // Einspeisung durch Client/Session (IO-Thread)
-    // ------------------------------------------------------------------
+    // --- Ingestion by client/session (IO thread) ---
 
-    // dp-Objekt eines dp_report in den Cache uebernehmen.
-    // Liefert die dekodierten Werte (unbekannte Namen unter unknown()) und
-    // benachrichtigt Subscriptions ueber geaenderte Werte.
+    // Takes the dp object of a dp_report into the cache and reports changes
+    // to the subscriptions; unknown names end up under unknown().
     DatapointSnapshot ingest_report(const nlohmann::json& dp, DatapointSource source,
                                     std::optional<std::uint32_t> sequence);
 
-    // Verbindung weg: Werte behalten, aber als Stale markieren (§21.3).
+    // Connection lost: keep values but mark them Stale (§21.3).
     void mark_all_stale();
 
 private:
-    // dp_write_result -> WriteResult; uebernimmt den Readback in den Cache.
     WriteResult parse_write_result(const nlohmann::json& message);
 
     struct Impl;
-    // shared + weak in den Subscription-Tokens (wie EventBus): Tokens
-    // duerfen den Manager gefahrlos ueberleben.
+    // shared + weak in the tokens: they may outlive the manager.
     std::shared_ptr<Impl> impl_;
 };
 

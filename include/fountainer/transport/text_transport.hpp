@@ -2,13 +2,9 @@
 // Copyright (c) 2026 Melowsyne Unipessoal Lda
 // Author: Sascha G. Eurich <se@melowsyne.com>
 //
-// Transportabstraktion (Konzept §22). Der Protokollkern kennt weder DNS
-// noch TLS noch Sockets — nur "Textframe rein, Textframe raus".
-//
-// Implementierungen:
-//   WssTransport           PC -> ESP32   (Dialer, dieses Repo)
-//   AcceptedWssTransport   ESP32 -> Backend (spaeter, gleicher Kern)
-//   FakeTransport          Tests
+// Transport abstraction (concept §22): the protocol core only knows "text
+// frame in, text frame out". Implementations: WssTransport (dialer, PC ->
+// ESP32), FakeTransport (tests), later AcceptedWssTransport (backend).
 #pragma once
 
 #include <chrono>
@@ -22,88 +18,71 @@
 
 namespace fountainer::transport {
 
-// Die Firmware erzwingt LOCAL_MAX_FRAME_SIZE = 4096 fuer EINGEHENDE Frames
-// (local_buffer_pool.h) — groessere TX-Frames toeten die Session.
+// The firmware enforces LOCAL_MAX_FRAME_SIZE = 4096 for INCOMING frames
+// (local_buffer_pool.h) — larger TX frames kill the session.
 inline constexpr std::size_t kMaxTxFrameSize = 4096;
 
-// Log-Batches duerfen bis ~24 KB Nutzdaten erreichen (task_com.c) — mit
-// Envelope/Escaping ist 64 KiB die sichere Obergrenze (Konzept §16.3).
+// Log batches may reach up to ~24 KB of payload (task_com.c) — with
+// envelope/escaping, 64 KiB is the safe upper bound (concept §16.3).
 inline constexpr std::size_t kMaxRxFrameSize = 64 * 1024;
 
-// Hoechstzahl wartender Sendeframes eines Transports; darueber wird
-// async_send() abgelehnt (SendQueueFull).
+// Above this, async_send() is rejected (SendQueueFull).
 inline constexpr std::size_t kMaxTxQueue = 100;
 
-// WebSocket-Close-Codes, die die Protokollschicht verwendet.
 inline constexpr std::uint16_t kCloseNormal = 1000;
 inline constexpr std::uint16_t kCloseProtocolError = 4000;
 inline constexpr std::uint16_t kCloseAuthFailed = 4004;
 
-// Eine offene, bidirektionale Textframe-Verbindung. Methoden und Handler
-// laufen auf dem Thread/Executor der Implementierung (Client: IO-Thread).
+// Methods and handlers run on the implementation's executor (client: IO
+// thread).
 class ITextTransport {
 public:
-    // Ein vollstaendig empfangener Textframe; die Sicht gilt nur waehrend
-    // des Aufrufs.
+    // The view is only valid during the call.
     using ReceiveHandler = std::function<void(std::string_view)>;
-    // Genau EINMAL pro geoeffnetem Transport. Der Error beschreibt, warum
-    // geschlossen wurde (Domain Disconnected = regulaeres Ende).
+    // Exactly ONCE per opened transport. The Error describes why it was
+    // closed (domain Disconnected = regular end).
     using CloseHandler = std::function<void(Error)>;
-    // Ergebnis eines async_send(): ok() nach dem Schreiben, sonst Fehler.
     using SendCompletion = std::function<void(Status)>;
 
-    // Virtuell, damit Implementierungen ueber TransportPtr zerstoert werden.
     virtual ~ITextTransport() = default;
 
-    // completion darf leer sein ("fire and forget"). Bei Ablehnung (Frame zu
-    // gross, Queue voll, geschlossen) wird sie mit einem Fehler aufgerufen.
+    // completion may be empty; on rejection (frame too large, queue full,
+    // closed) it receives the error.
     virtual void async_send(std::string frame, SendCompletion completion) = 0;
 
-    // Schliesst von unserer Seite mit Close-Code und Grund (siehe kClose*).
-    // Mehrfachaufrufe sind erlaubt; der CloseHandler meldet das Ende.
+    // Repeated calls are allowed; the CloseHandler reports the end.
     virtual void close(std::uint16_t code, std::string reason) = 0;
 
-    // Handler direkt nach dem Oeffnen setzen, bevor Frames eintreffen
-    // koennen; es gibt je einen Handler, ein neuer ersetzt den alten.
-    // Empfaenger fuer jeden vollstaendig empfangenen Textframe.
+    // Set right after opening; a new handler replaces the old one.
     virtual void set_receive_handler(ReceiveHandler handler) = 0;
-    // Empfaenger fuer das Ende der Verbindung (genau ein Aufruf).
     virtual void set_close_handler(CloseHandler handler) = 0;
 
-    // true, solange gesendet und empfangen werden kann.
     [[nodiscard]] virtual bool is_open() const noexcept = 0;
 };
 
-// Geteilter Besitz: Client und laufende asynchrone Operationen halten den
-// Transport am Leben.
+// The client and running asynchronous operations keep the transport alive.
 using TransportPtr = std::shared_ptr<ITextTransport>;
 
-// Baut eine Verbindung auf. Fuer akzeptierte Backend-Verbindungen gibt es
-// keinen Dialer — dort existiert der Transport bereits.
+// Accepted backend connections need no dialer.
 class ITransportDialer {
 public:
-    // Genau ein Aufruf pro async_open(): offener Transport oder Fehler.
     using OpenCompletion = std::function<void(Result<TransportPtr>)>;
 
-    // Virtuell, damit Dialer ueber den Basiszeiger zerstoert werden.
     virtual ~ITransportDialer() = default;
 
-    // Genau ein laufender Versuch pro Dialer-Instanz.
+    // Exactly one attempt in progress per dialer instance.
     virtual void async_open(OpenCompletion completion) = 0;
 
-    // Bricht einen laufenden Versuch ab; completion wird mit Cancelled
-    // aufgerufen.
+    // completion is invoked with Cancelled.
     virtual void cancel() = 0;
 };
 
-// Fuehrt Arbeit auf dem IO-Thread des Clients aus. Eine alternative
-// Transportimplementierung (Tests, Backend) liefert ihre Callbacks darueber,
-// damit Session und Services nie von einem fremden Thread beruehrt werden.
+// Runs work on the client's IO thread; alternative transports deliver
+// their callbacks through it.
 using PostFn = std::function<void(std::function<void()>)>;
 
-// Erzeugt pro Verbindungsrunde einen frischen Dialer. Der Client nutzt ohne
-// Factory den WssTransport; mit Factory entfaellt die TLS-Pflicht, weil die
-// Transportsicherheit dann Sache der Factory ist (FakeTransport in test/).
+// A fresh dialer per connection attempt. With a factory the TLS requirement
+// is lifted — transport security is then the factory's responsibility.
 using DialerFactory =
     std::function<std::shared_ptr<ITransportDialer>(PostFn post)>;
 
