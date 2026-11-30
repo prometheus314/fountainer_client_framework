@@ -1,0 +1,37 @@
+graph LR
+  linkStyle default fill:#ffffff
+
+  subgraph diagram ["Container View: Framework-basierte Anwendung"]
+    style diagram fill:#ffffff,stroke:#ffffff
+
+    1["<div style='font-weight: bold'>Anwender / Werkzeug</div><div style='font-size: 70%; margin-top: 0px'>[Person]</div><div style='font-size: 80%; margin-top:10px'>Techniker, Entwickler oder<br />ein Programm (CLI, GUI,<br />Backend-Dienst), das ein<br />Geraet liest, konfiguriert<br />oder steuert.</div>"]
+    style 1 fill:#08427b,stroke:#052e56,color:#ffffff
+    2["<div style='font-weight: bold'>Fountainer-Geraet</div><div style='font-size: 70%; margin-top: 0px'>[Software System]</div><div style='font-size: 80%; margin-top:10px'>ESP32-S3 mit<br />Fountainer-Firmware; lokaler<br />Wartungsport (WSS, Port 4443,<br />Pfad /ws, mTLS, Subprotocol<br />fountain), Rolle<br />Fountain-DEVICE.</div>"]
+    style 2 fill:#6b6b6b,stroke:#4a4a4a,color:#ffffff
+    3["<div style='font-weight: bold'>Fountainer-Server</div><div style='font-size: 70%; margin-top: 0px'>[Software System]</div><div style='font-size: 80%; margin-top:10px'>Cloud-Backend; Gegenstelle<br />des Geraets im Normalbetrieb<br />und Referenzimplementierung<br />des Protokolls<br />(fountain_proto).</div>"]
+    style 3 fill:#999999,stroke:#6b6b6b,color:#ffffff
+
+    subgraph 4 ["Framework-basierte Anwendung"]
+      style 4 fill:#ffffff,stroke:#0b4884,color:#0b4884
+
+      14["<div style='font-weight: bold'>fountainer-cli</div><div style='font-size: 70%; margin-top: 0px'>[Container: C++23]</div><div style='font-size: 80%; margin-top:10px'>Kommandozeilenwerkzeug: info,<br />read, write, watch, logs,<br />command, raw, script.</div>"]
+      style 14 fill:#438dd5,stroke:#2e6295,color:#ffffff
+      15["<div style='font-weight: bold'>Beispiele</div><div style='font-size: 70%; margin-top: 0px'>[Container: C++23]</div><div style='font-size: 80%; margin-top:10px'>simple_client,<br />polling_client, config_editor<br />und das Lehrbeispiel<br />example_class.</div>"]
+      style 15 fill:#438dd5,stroke:#2e6295,color:#ffffff
+      16["<div style='font-weight: bold'>Python-Tools</div><div style='font-size: 70%; margin-top: 0px'>[Container: Python 3, Bash]</div><div style='font-size: 80%; margin-top:10px'>generate_datapoints.py<br />(Katalog aus dp_list.def),<br />fake_device.py (emuliertes<br />Geraet),<br />integration_test.sh,<br />fuzz_maintenance.py.</div>"]
+      style 16 fill:#438dd5,stroke:#2e6295,color:#ffffff
+      5["<div style='font-weight: bold'>fountainer-Bibliothek</div><div style='font-size: 70%; margin-top: 0px'>[Container: C++23, statische Bibliotheken]</div><div style='font-size: 80%; margin-top:10px'>fountainer_core (asio-frei:<br />Protokoll, Datenpunkte,<br />Dienste) + fountainer_client<br />(Beast-WSS-Transport,<br />Client-Fassade, IO-Thread).</div>"]
+      style 5 fill:#438dd5,stroke:#2e6295,color:#ffffff
+    end
+
+    2-. "<div>Normalbetrieb:<br />Fountain-Protokoll zur Cloud</div><div style='font-size: 70%'>[WSS]</div>" .->3
+    1-. "<div>bedient</div><div style='font-size: 70%'></div>" .->14
+    1-. "<div>liest / startet</div><div style='font-size: 70%'></div>" .->15
+    14-. "<div>nutzt Public API</div><div style='font-size: 70%'></div>" .->5
+    15-. "<div>nutzt Public API</div><div style='font-size: 70%'></div>" .->5
+    16-. "<div>erzeugt<br />datapoints/generated.hpp</div><div style='font-size: 70%'></div>" .->5
+    16-. "<div>Integrationstest gegen<br />fake_device.py</div><div style='font-size: 70%'></div>" .->14
+    16-. "<div>importiert fountain_proto</div><div style='font-size: 70%'></div>" .->3
+    5-. "<div>Fountain v2.2</div><div style='font-size: 70%'>[WSS + mTLS]</div>" .->2
+
+  end
