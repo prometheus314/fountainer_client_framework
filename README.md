@@ -1,5 +1,7 @@
 # fountainer_client_framework
 
+> AI-assisted project: code, tests and documentation were developed with the help of AI tools.
+
 [![CI](https://github.com/prometheus314/fountainer_client_framework/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/prometheus314/fountainer_client_framework/actions/workflows/ci.yml)
 
 C++23 library for accessing Fountainer devices (ESP32-S3) through the local
