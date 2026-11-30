@@ -2,12 +2,11 @@
 // Copyright (c) 2026 Melowsyne Unipessoal Lda
 // Author: Sascha G. Eurich <se@melowsyne.com>
 //
-// Tests der kleinen Kern-API, die sonst nur indirekt laeuft: Result<T>/
-// Status, Fehlerfabriken und -namen, Endpoint, Logger (Sink, Level-Filter)
-// und detail::sync_wait.
+// Small core API that otherwise only runs indirectly: Result/Status, errors,
+// Endpoint, Logger and detail::sync_wait.
 #include <catch2/catch_test_macros.hpp>
 
-// Designated Initializers mit Default-Members sind hier Absicht.
+// Designated initializers with default members are intentional here.
 #pragma GCC diagnostic ignored "-Wmissing-field-initializers"
 
 #include <set>
@@ -22,11 +21,6 @@
 using namespace fountainer;
 using namespace std::chrono_literals;
 
-// Result<T> mit Wert (int, string) und mit Fehler: Zugriff ueber value(),
-// operator*, operator-> und value_or; ein Fehler-Result liefert den
-// Fallback und behaelt Domain, Code und Text auch nach der Umwandlung in
-// Result<double> bzw. Status. Status (Result<void>): ok() ist ein Erfolg,
-// dessen value() nichts tut; fail(internal_error) ergibt Domain Internal.
 TEST_CASE("Result<T> and Status: value access, value_or, error conversion between types")
 {
     Result<int> good = 7;
@@ -48,7 +42,7 @@ TEST_CASE("Result<T> and Status: value access, value_or, error conversion betwee
     CHECK(bad.error().code == ErrorCode::OutOfRange);
     CHECK(bad.error().message == "too big");
 
-    // Fehler wandern verlustfrei in andere Result-Typen und nach Result<void>.
+    // Errors move losslessly into other Result types and to Result<void>.
     Result<double> converted(bad);
     REQUIRE_FALSE(converted.has_value());
     CHECK(converted.error().code == ErrorCode::OutOfRange);
@@ -59,22 +53,15 @@ TEST_CASE("Result<T> and Status: value access, value_or, error conversion betwee
     Error taken = std::move(bad).error();
     CHECK(taken.domain == ErrorDomain::Validation);
 
-    // Result<void>.
     Status success = ok();
     CHECK(success.has_value());
-    success.value();   // no-op, darf nicht werfen
+    success.value();   // no-op, must not throw
     Status failure = fail(internal_error("boom"));
     CHECK_FALSE(failure.has_value());
     CHECK(failure.error().domain == ErrorDomain::Internal);
     CHECK(std::move(failure).error().message == "boom");
 }
 
-// Fehlerfabriken: protocol_error/internal_error/timeout_error/
-// disconnected_error/cancelled_error/validation_error setzen Domain, Code,
-// operation bzw. Datenpunkt. retryable ist nur fuer transiente Domains (Dns,
-// Tcp, RateLimit, Timeout) vorbelegt, nicht fuer Authentication, Tls oder
-// Konfigurationsfehler. to_string haengt op/dp/remote in festem Format an;
-// ein Default-Error ist "internal/internal".
 TEST_CASE("error factories set domain, code, context and the retry hint")
 {
     const Error protocol = protocol_error(ErrorCode::MalformedMessage, "bad json");
@@ -94,7 +81,7 @@ TEST_CASE("error factories set domain, code, context and the retry hint")
     CHECK(validation_error(ErrorCode::OutOfRange, "m", "Dp").datapoint == "Dp");
     CHECK_FALSE(config_error(ErrorCode::MissingCredentials, "x").retryable);
 
-    // Retry-Default nur fuer transiente Domains.
+    // Retry default only for transient domains.
     CHECK(make_error(ErrorDomain::Dns, ErrorCode::ResolveFailed, "").retryable);
     CHECK(make_error(ErrorDomain::Tcp, ErrorCode::ConnectFailed, "").retryable);
     CHECK(make_error(ErrorDomain::RateLimit, ErrorCode::RateLimited, "").retryable);
@@ -111,9 +98,6 @@ TEST_CASE("error factories set domain, code, context and the retry hint")
     CHECK(Error{}.to_string() == "internal/internal");
 }
 
-// Laeuft alle Enum-Werte bis einschliesslich Internal durch: jeder ErrorCode
-// hat einen nicht leeren Namen, und weder bei den Codes noch bei den Domains
-// teilen sich zwei Werte denselben Namen.
 TEST_CASE("every ErrorCode and ErrorDomain has its own name")
 {
     std::set<std::string_view> codes;
@@ -131,9 +115,6 @@ TEST_CASE("every ErrorCode and ErrorDomain has its own name")
     CHECK(domains.size() == static_cast<std::size_t>(ErrorDomain::Internal) + 1);
 }
 
-// Endpoint nur mit Host: Port kDefaultLocalPort (4443), Pfad "/ws" und
-// Subprotokoll "fountain" sind vorbelegt; to_string baut daraus die
-// wss-URL, auch mit abweichendem Port und Pfad.
 TEST_CASE("Endpoint defaults and to_string")
 {
     Endpoint endpoint{"192.0.2.10"};
@@ -144,11 +125,6 @@ TEST_CASE("Endpoint defaults and to_string")
     CHECK(Endpoint{"device.example", 8443, "/x"}.to_string() == "wss://device.example:8443/x");
 }
 
-// Logger mit eigenem Sink: bei Level Trace kommen alle fuenf
-// Komfortfunktionen an, bei "warn" nur Warn und Error; ein unbekannter
-// Levelname laesst den Filter unveraendert. Nach set_sink(nullptr) wird der
-// Sink nicht mehr gerufen. Am Ende stehen Sink und Level
-// wieder auf den Defaults, damit nachfolgende Tests nicht beeinflusst werden.
 TEST_CASE("logger: sink, level filter by enum and by name, convenience functions")
 {
     std::vector<std::pair<log::Level, std::string>> seen;
@@ -166,7 +142,7 @@ TEST_CASE("logger: sink, level filter by enum and by name, convenience functions
     CHECK(seen.front().second == "T:a");
     CHECK(seen.back().first == log::Level::Error);
 
-    // Level per Name: nur Warn und hoeher erreichen den Sink.
+    // Level by name: only Warn and higher reach the sink.
     seen.clear();
     log::set_level("warn");
     log::info("T", "hidden");
@@ -175,7 +151,7 @@ TEST_CASE("logger: sink, level filter by enum and by name, convenience functions
     CHECK(seen.size() == 2);
 
     seen.clear();
-    log::set_level("bogus");   // unbekannter Name aendert nichts
+    log::set_level("bogus");   // unknown name changes nothing
     log::info("T", "still hidden");
     CHECK(seen.empty());
     log::set_level("error");
@@ -185,17 +161,14 @@ TEST_CASE("logger: sink, level filter by enum and by name, convenience functions
     log::trace("T", "visible");
     CHECK(seen.size() == 1);
 
-    // Sink entfernen (stderr-Default): er darf nichts mehr erhalten.
+    // Remove the sink (stderr default): it must not receive anything any more.
     log::set_sink(nullptr);
     log::set_level(log::Level::Info);
     log::info("T", "back to stderr");
     CHECK(seen.size() == 1);
 }
 
-// sync_wait in drei Lagen: ohne Runner kommt ein Internal-Fehler; lehnt der
-// Runner die Arbeit ab (wie beim Aufruf vom IO-Thread), wird dessen Fehler
-// durchgereicht statt zu blockieren; fuehrt der Runner die Arbeit auf einem
-// eigenen Thread aus, wartet der Aufrufer, bis die Completion den Wert liefert.
+// A rejecting runner stands for a call from the IO thread: error instead of blocking.
 TEST_CASE("detail::sync_wait: unbound runner, refused runner and delivered result")
 {
     detail::BlockingRunner unbound;
@@ -210,7 +183,7 @@ TEST_CASE("detail::sync_wait: unbound runner, refused runner and delivered resul
     REQUIRE_FALSE(refused.has_value());
     CHECK(refused.error().code == ErrorCode::InvalidState);
 
-    // Arbeit auf einem anderen Thread, Ergebnis kommt spaeter.
+    // Work on another thread, the result arrives later.
     std::thread worker;
     detail::BlockingRunner threaded = [&](std::function<void()> work) -> Status {
         worker = std::thread(std::move(work));

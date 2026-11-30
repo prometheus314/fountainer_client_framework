@@ -2,8 +2,8 @@
 // Copyright (c) 2026 Melowsyne Unipessoal Lda
 // Author: Sascha G. Eurich <se@melowsyne.com>
 //
-// DatapointRestoreGuard gegen einen Fake-Submit, der synchron antwortet:
-// Baseline-Capture, Restore (explizit, Destruktor, Move), dismiss, Fehler.
+// DatapointRestoreGuard against a fake submit that answers synchronously:
+// baseline capture, restore (explicit, destructor, move), dismiss, errors.
 #include <catch2/catch_test_macros.hpp>
 
 #include <fountainer/datapoints/restore_guard.hpp>
@@ -13,12 +13,10 @@ using nlohmann::json;
 
 namespace {
 
-// Antwortet jedem Request sofort — damit funktionieren die synchronen
-// Manager-Aufrufe mit einem Inline-Runner ohne zweiten Thread.
-// `device` ist der simulierte Geraetezustand: dp_read liefert daraus,
-// dp_write schreibt hinein (Antwort "applied" mit Readback). Mit
-// reject_writes=true antwortet jedes dp_write mit "rejected" und laesst
-// `device` unveraendert. `requests` protokolliert alle Requests.
+// Answers every request immediately so that the synchronous manager calls
+// run with an inline runner without a second thread. `device` is the simulated
+// device state (dp_read reads, dp_write writes); reject_writes=true
+// answers every dp_write with "rejected".
 struct Harness {
     DatapointManager manager;
     std::vector<protocol::RequestSpec> requests;
@@ -51,7 +49,6 @@ struct Harness {
             [](std::function<void()> work) -> Status { work(); return ok(); });
     }
 
-    // Anzahl der bisher abgesetzten dp_write-Requests.
     std::size_t writes() const
     {
         std::size_t n = 0;
@@ -62,10 +59,7 @@ struct Harness {
 
 }  // namespace
 
-// capture() prueft die Auswahl, bevor irgendetwas gelesen wird: leere Liste
-// -> EmptySelection, unbekannter Name -> UnknownDatapoint (mit Namen), RO-
-// und WO-Punkte -> ReadOnlyDatapoint, weil nur RW-Punkte sowohl lesbar als
-// auch restaurierbar sind. In keinem Fall geht ein Request ans Geraet.
+// Only RW datapoints are both readable and restorable.
 TEST_CASE("capture refuses empty, unknown and non-RW selections")
 {
     Harness h;
@@ -82,25 +76,19 @@ TEST_CASE("capture refuses empty, unknown and non-RW selections")
     REQUIRE_FALSE(read_only.has_value());
     CHECK(read_only.error().code == ErrorCode::ReadOnlyDatapoint);
 
-    // Write-only Punkte (falls der Katalog welche hat) sind nicht lesbar.
+    // Write-only datapoints (if the catalog has any) are not readable.
     for (const auto& d : catalog::all()) {
         if (d.access != Access::WriteOnly) continue;
         auto write_only = DatapointRestoreGuard::capture(h.manager, {std::string(d.name)});
         REQUIRE_FALSE(write_only.has_value());
         CHECK(write_only.error().code == ErrorCode::ReadOnlyDatapoint);
     }
-    CHECK(h.requests.empty());   // nichts ging ans Geraet
+    CHECK(h.requests.empty());   // nothing went to the device
 }
 
-// Normalfall: capture() liest die Baseline der zwei Punkte mit einem dp_read
-// und liefert einen scharfen Guard. Nach einer Testaenderung am Geraet
-// schreibt restore() beide Baseline-Werte in einem einzigen dp_write mit
-// Prioritaet InteractiveControl zurueck, das Geraet hat wieder den
-// Ausgangswert und der Guard ist entschaerft.
 TEST_CASE("capture reads the baseline and restore writes it back atomically")
 {
     Harness h;
-    // Baseline erfassen.
     auto guard = DatapointRestoreGuard::capture(h.manager, {"Fon_Min_Pressure", "Fon_Max_Pressure"});
     REQUIRE(guard.has_value());
     CHECK(guard->armed());
@@ -108,11 +96,10 @@ TEST_CASE("capture reads the baseline and restore writes it back atomically")
     REQUIRE(h.requests.size() == 1);
     CHECK(h.requests[0].type == "dp_read");
 
-    // Testschreibzugriff veraendert das Geraet ...
     REQUIRE(h.manager.write(dp::Fon_Min_Pressure, 1.5f).has_value());
     CHECK(h.device["Fon_Min_Pressure"] == 1.5);
 
-    // ... restore() schreibt beide Baseline-Werte in EINEM dp_write zurueck.
+    // restore() writes both baseline values back in ONE dp_write.
     auto restored = guard->restore();
     REQUIRE(restored.has_value());
     CHECK(restored->applied());
@@ -123,32 +110,27 @@ TEST_CASE("capture reads the baseline and restore writes it back atomically")
     CHECK(h.requests.back().priority == protocol::OperationPriority::InteractiveControl);
 }
 
-// Verhalten des Destruktors in drei Szenarien, gemessen an der Zahl der
-// dp_write-Requests: ein noch scharfer Guard restauriert beim Verlassen des
-// Blocks; nach explizitem restore() schreibt der Destruktor nicht noch
-// einmal; nach dismiss() schreibt er gar nicht und die Testaenderung bleibt
-// im Geraet stehen.
 TEST_CASE("destructor restores when still armed, not after restore or dismiss")
 {
     Harness h;
-    // 1) Scharfer Guard: Destruktor stellt den Ausgangswert 0 wieder her.
+    // 1) Armed guard: the destructor restores the initial value 0.
     {
         auto guard = DatapointRestoreGuard::capture(h.manager, {"Fon_Event_Label"});
         REQUIRE(guard.has_value());
         REQUIRE(h.manager.write(dp::Fon_Event_Label, std::uint8_t{5}).has_value());
     }
-    CHECK(h.writes() == 2);          // Test-Write + Destruktor-Restore
+    CHECK(h.writes() == 2);          // test write + destructor restore
     CHECK(h.device["Fon_Event_Label"] == 0);
 
-    // 2) Explizites restore(): genau ein Write, der Destruktor tut nichts.
+    // 2) Explicit restore(): exactly one write, the destructor does nothing.
     {
         auto guard = DatapointRestoreGuard::capture(h.manager, {"Fon_Event_Label"});
         REQUIRE(guard.has_value());
         REQUIRE(guard->restore().has_value());
     }
-    CHECK(h.writes() == 3);          // kein zweites Restore
+    CHECK(h.writes() == 3);          // no second restore
 
-    // 3) dismiss(): die Aenderung auf 7 soll bewusst bestehen bleiben.
+    // 3) dismiss(): the change to 7 is meant to stay deliberately.
     {
         auto guard = DatapointRestoreGuard::capture(h.manager, {"Fon_Event_Label"});
         REQUIRE(guard.has_value());
@@ -156,14 +138,10 @@ TEST_CASE("destructor restores when still armed, not after restore or dismiss")
         guard->dismiss();
         CHECK_FALSE(guard->armed());
     }
-    CHECK(h.writes() == 4);          // nur der Test-Write
+    CHECK(h.writes() == 4);          // only the test write
     CHECK(h.device["Fon_Event_Label"] == 7);
 }
 
-// Move-Konstruktion uebertraegt die Verantwortung: der neue Guard ist
-// scharf, die Quelle nicht mehr. Der Zielguard restauriert bei seinem Ende
-// (Geraet wieder auf 0); die ausgeraeumte Quelle loest bei ihrer Zerstoerung
-// keinen weiteren dp_write aus.
 TEST_CASE("move transfers the armed state exactly once")
 {
     Harness h;
@@ -179,14 +157,10 @@ TEST_CASE("move transfers the armed state exactly once")
         }
         CHECK(h.device["Fon_Event_Label"] == 0);
         writes_after_move = h.writes();
-    }   // der ausgeraeumte Guard restauriert nicht noch einmal
+    }   // the moved-from guard does not restore once more
     CHECK(h.writes() == writes_after_move);
 }
 
-// Move-Zuweisung auf einen noch scharfen Guard: dessen eigene Baseline wird
-// zuerst restauriert (die Testaenderung an Fon_Event_Label verschwindet),
-// dann uebernimmt er Baseline und Scharfzustand der Quelle, die entschaerft
-// zurueckbleibt.
 TEST_CASE("move assignment restores the previous guard before taking over")
 {
     Harness h;
@@ -196,16 +170,15 @@ TEST_CASE("move assignment restores the previous guard before taking over")
     REQUIRE(second.has_value());
     REQUIRE(h.manager.write(dp::Fon_Event_Label, std::uint8_t{4}).has_value());
 
-    *first = std::move(*second);   // first war scharf -> Restore von Fon_Event_Label
+    *first = std::move(*second);   // first was armed -> restore of Fon_Event_Label
     CHECK(h.device["Fon_Event_Label"] == 0);
     CHECK(first->armed());
     CHECK(first->baseline().contains("Fon_Min_Pressure"));
     CHECK_FALSE(second->armed());
 }
 
-// Lehnt das Geraet den Restore der Move-Zuweisung ab, bleibt das ohne
-// Rueckmeldeweg (nur Log): die Zuweisung uebernimmt trotzdem den Zustand der
-// Quelle, und der abgelehnte Restore wird nicht wiederholt.
+// A rejected restore has no feedback path here (log only) and is
+// not retried.
 TEST_CASE("move assignment takes over even when the device rejects the restore")
 {
     Harness h;
@@ -222,11 +195,7 @@ TEST_CASE("move assignment takes over even when the device rejects the restore")
     first->dismiss();
 }
 
-// capture_all_writable() liest in einem dp_read alle RW-Punkte des Katalogs
-// ausser den ausgeschlossenen Namen: die Namensliste umfasst genau
-// (Anzahl RW - 2) Eintraege, keiner davon ausgeschlossen oder nicht RW. Der
-// Guard wird per dismiss() entschaerft, damit sein Destruktor nicht
-// zurueckschreibt.
+// dismiss() so that the destructor does not write back.
 TEST_CASE("capture_all_writable covers every RW point minus the exclusions")
 {
     Harness h;
@@ -246,9 +215,6 @@ TEST_CASE("capture_all_writable covers every RW point minus the exclusions")
     }
 }
 
-// Lehnt das Geraet den Restore-Write ab, liefert restore() trotzdem ein
-// Ergebnis (kein Error) mit applied() == false. Der Guard ist danach
-// entschaerft, sein Destruktor versucht es also nicht erneut.
 TEST_CASE("a rejected restore is reported as a result and leaves the guard disarmed")
 {
     Harness h;
@@ -261,25 +227,21 @@ TEST_CASE("a rejected restore is reported as a result and leaves the guard disar
     CHECK_FALSE(guard->armed());
 }
 
-// Scheitert schon das Lesen der Baseline (hier: Manager ohne gebundenen
-// Client), entsteht kein Guard; capture() reicht den Fehler der
-// Leseoperation (Domaene Internal) unveraendert weiter.
 TEST_CASE("baseline read failure propagates as the capture error")
 {
-    DatapointManager unbound;   // kein bind -> sync_wait meldet Internal
+    DatapointManager unbound;   // no bind -> sync_wait reports Internal
     auto guard = DatapointRestoreGuard::capture(unbound, {"Fon_Event_Label"});
     REQUIRE_FALSE(guard.has_value());
     CHECK(guard.error().domain == ErrorDomain::Internal);
 }
 
-// Regression: Liefert das Geraet nicht alle angefragten Punkte, entstand
-// frueher stillschweigend eine unvollstaendige Baseline - der fehlende
-// Punkt waere nie restauriert worden. Erwartet: capture() scheitert und
-// nennt den fehlenden Datenpunkt.
+// Regression: if the device does not deliver all requested datapoints, an
+// incomplete baseline arose silently - the missing datapoint would
+// never have been restored.
 TEST_CASE("capture fails when the device does not return every requested point")
 {
     Harness h;
-    h.device.erase("Fon_Max_Pressure");   // Geraet kennt/liefert den Punkt nicht
+    h.device.erase("Fon_Max_Pressure");   // device does not know/deliver the datapoint
 
     auto guard = DatapointRestoreGuard::capture(
         h.manager, {"Fon_Min_Pressure", "Fon_Max_Pressure"});

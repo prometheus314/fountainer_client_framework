@@ -2,11 +2,11 @@
 // Copyright (c) 2026 Melowsyne Unipessoal Lda
 // Author: Sascha G. Eurich <se@melowsyne.com>
 //
-// EventBus und Subscription: Zustellung je Typ, mehrere Abonnenten,
-// Abmelden waehrend der Zustellung, Token-Semantik (RAII, Move, reset).
+// EventBus and Subscription: delivery per type, multiple subscribers,
+// unsubscribing during delivery, token semantics (RAII, move, reset).
 #include <catch2/catch_test_macros.hpp>
 
-// Designated Initializers mit Default-Members sind hier Absicht.
+// Designated initializers with default members are intentional here.
 #pragma GCC diagnostic ignored "-Wmissing-field-initializers"
 
 #include <memory>
@@ -15,10 +15,6 @@
 
 using namespace fountainer;
 
-// Je ein Abonnent pro Ereignistyp (Zustandswechsel, Heartbeat, Alert,
-// OTA-Status, Fehlerbericht, Protokollwarnung, unbekannte Nachricht): jede
-// Veroeffentlichung erreicht genau ihren Abonnenten, mit unveraenderten
-// Nutzdaten und in der Reihenfolge des Veroeffentlichens.
 TEST_CASE("every event type reaches its subscribers with the payload intact")
 {
     EventBus bus;
@@ -52,9 +48,6 @@ TEST_CASE("every event type reaches its subscribers with the payload intact")
                                            "unknown:future:7"});
 }
 
-// Drei Abonnenten desselben Ereignisses werden in Anmeldereihenfolge
-// gerufen; reset() auf dem mittleren Token entfernt nur diesen, die beiden
-// anderen bleiben aktiv.
 TEST_CASE("multiple subscribers are called in registration order and independently removed")
 {
     EventBus bus;
@@ -74,9 +67,6 @@ TEST_CASE("multiple subscribers are called in registration order and independent
     CHECK(a.active());
 }
 
-// Ein Abonnent meldet sich im eigenen Callback ab, waehrend der Bus gerade
-// zustellt: der zweite Abonnent wird in derselben Runde trotzdem bedient,
-// beim naechsten Ereignis kommt nur noch der zweite dran.
 TEST_CASE("unsubscribing inside a callback is safe and takes effect next time")
 {
     EventBus bus;
@@ -84,20 +74,16 @@ TEST_CASE("unsubscribing inside a callback is safe and takes effect next time")
     Subscription self;
     self = bus.on_heartbeat([&](const Heartbeat&) {
         calls++;
-        self.reset();   // Abmelden waehrend der Zustellung
+        self.reset();   // unsubscribe during delivery
     });
     auto other = bus.on_heartbeat([&](const Heartbeat&) { calls += 10; });
 
     bus.publish(Heartbeat{});
     CHECK(calls == 11);
     bus.publish(Heartbeat{});
-    CHECK(calls == 21);   // self kam nicht mehr dran
+    CHECK(calls == 21);   // self was no longer called
 }
 
-// Subscription als Besitz-Token: ein Default-Token ist inaktiv und sein
-// reset() wirkungslos; Move uebertraegt das Abo und laesst die Quelle
-// inaktiv zurueck; Move-Zuweisung meldet das bisherige Abo des Ziels ab;
-// doppeltes reset() ist harmlos und beendet die Zustellung.
 TEST_CASE("subscription token semantics: default, move, reset idempotent")
 {
     EventBus bus;
@@ -112,15 +98,15 @@ TEST_CASE("subscription token semantics: default, move, reset idempotent")
 
     Subscription moved(std::move(token));
     CHECK(moved.active());
-    CHECK_FALSE(token.active());   // NOLINT(bugprone-use-after-move) — Absicht
+    CHECK_FALSE(token.active());   // NOLINT(bugprone-use-after-move) — intentional
     bus.publish(Heartbeat{});
     CHECK(calls == 1);
 
-    // Move-Assignment meldet das bisherige Ziel ab.
+    // Move assignment unsubscribes the previous target.
     Subscription second = bus.on_heartbeat([&](const Heartbeat&) { calls += 100; });
     second = std::move(moved);
     bus.publish(Heartbeat{});
-    CHECK(calls == 2);   // nur der verschobene Handler, der 100er ist weg
+    CHECK(calls == 2);   // only the moved handler, the 100 one is gone
 
     second.reset();
     second.reset();
@@ -128,9 +114,6 @@ TEST_CASE("subscription token semantics: default, move, reset idempotent")
     CHECK(calls == 2);
 }
 
-// Verlaesst das Token seinen Scope, ist das Abo beendet (RAII): ein danach
-// veroeffentlichtes Ereignis erreicht den Handler nicht mehr, und der Bus
-// bleibt ohne Abonnenten benutzbar.
 TEST_CASE("subscription going out of scope unsubscribes; bus outliving tokens is fine")
 {
     EventBus bus;
@@ -143,10 +126,8 @@ TEST_CASE("subscription going out of scope unsubscribes; bus outliving tokens is
     CHECK(calls == 1);
 }
 
-// Regression: ein Subscription-Token, das den EventBus
-// ueberlebt, griff bei reset() auf freigegebenen Speicher zu. Erwartet:
-// reset() nach der Zerstoerung des Busses ist harmlos (ASan-Gate), das
-// Token ist danach inaktiv.
+// Regression: a token that outlives the EventBus accessed freed
+// memory on reset() (ASan gate).
 TEST_CASE("an event subscription may outlive the bus")
 {
     Subscription token;
@@ -154,15 +135,13 @@ TEST_CASE("an event subscription may outlive the bus")
         auto bus = std::make_unique<EventBus>();
         token = bus->on_heartbeat([](const Heartbeat&) {});
         CHECK(token.active());
-    }   // Bus stirbt vor dem Token
-    token.reset();   // darf kein Use-after-free sein (ASan-Gate)
+    }   // bus dies before the token
+    token.reset();   // must not be a use-after-free (ASan gate)
     CHECK_FALSE(token.active());
 }
 
-// Regression: Ein leerer Handler wurde angenommen und warf beim naechsten
-// publish() std::bad_function_call - auf dem IO-Thread des Clients.
-// Erwartet: das Abonnement ist wirkungslos, publish() laeuft durch und
-// andere Abonnenten erhalten ihr Ereignis.
+// Regression: an empty handler was accepted and threw std::bad_function_call
+// on the next publish() - on the client's IO thread.
 TEST_CASE("empty handlers are ignored instead of throwing on publish")
 {
     EventBus bus;

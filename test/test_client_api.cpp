@@ -2,13 +2,11 @@
 // Copyright (c) 2026 Melowsyne Unipessoal Lda
 // Author: Sascha G. Eurich <se@melowsyne.com>
 //
-// Tests der restlichen Client-Fassade ueber FakeTransport/FakeDevice:
-// direkte Konstruktion + security()/set_transport_factory(), async_connect/
-// async_disconnect, OTA-Policy, Builder-Varianten, Move, RawProtocol,
-// Log-/Kommando-/Wartungsdienste durch die echte Session.
+// Remaining client facade via FakeTransport/FakeDevice: construction,
+// async_connect/async_disconnect, OTA policy, builder, move, RawProtocol, services.
 #include <catch2/catch_test_macros.hpp>
 
-// Designated Initializers mit Default-Members sind hier Absicht.
+// Designated initializers with default members are intentional here.
 #pragma GCC diagnostic ignored "-Wmissing-field-initializers"
 
 #include <array>
@@ -26,12 +24,11 @@ using namespace std::chrono_literals;
 
 namespace {
 
-// HMAC-Schluessel (32 x 0x42) als Hex; identisch mit dem Default-Schluessel
-// des FakeDevice, damit der Handshake-Proof verifiziert werden kann.
+// HMAC key (32 x 0x42) as hex; identical to the FakeDevice's default key
+// so that the handshake proof can be verified.
 constexpr const char* kKeyHex = "4242424242424242424242424242424242424242424242424242424242424242";
 
-// Optionen mit testtauglich kurzen Zeiten: Reconnect-Backoff 1 s .. 2 s ohne
-// Jitter, 2 s Handshake- und Request-Timeout.
+// Test-friendly short times: backoff 1 s .. 2 s without jitter, 2 s timeouts.
 ClientOptions quick_options()
 {
     ClientOptions options;
@@ -43,8 +40,7 @@ ClientOptions quick_options()
     return options;
 }
 
-// Baut per Builder einen (noch nicht verbundenen) Client mit HMAC und der
-// Fake-Transport-Factory des gegebenen Netzes; ohne erwartete Geraete-ID.
+// Not yet connected client on the fake network; without an expected device ID.
 Client build_client(FakeNetwork& net, ClientOptions options = quick_options())
 {
     auto built = Client::builder(Endpoint{"fake"})
@@ -56,7 +52,7 @@ Client build_client(FakeNetwork& net, ClientOptions options = quick_options())
     return std::move(*built);
 }
 
-// Zaehlt die OTA-Entscheidungen; antwortet immer "kein Update".
+// Counts the OTA decisions; always answers "no update".
 struct CountingPolicy final : protocol::OtaPolicy {
     std::atomic<int> checks{0};
     std::string last_version;
@@ -68,7 +64,7 @@ struct CountingPolicy final : protocol::OtaPolicy {
     }
 };
 
-// Liefert den ersten beim Geraet angekommenen Frame eines Typs.
+// Returns the first frame of a type that arrived at the device.
 std::optional<nlohmann::json> frame_of(FakeNetwork& net, std::string_view type)
 {
     for (const auto& f : net.current_device()->received())
@@ -78,12 +74,6 @@ std::optional<nlohmann::json> frame_of(FakeNetwork& net, std::string_view type)
 
 }  // namespace
 
-// Client ohne Builder: frisch konstruiert ist er Disconnected ohne
-// ConnectionInfo. connect() ohne Credentials scheitert mit
-// MissingCredentials, bevor ueberhaupt gewaehlt wird. Nach set_hmac() und
-// gesetzter Geraete-ID gelingt die Verbindung. Solange verbunden, sind die
-// Sicherheitsparameter gesperrt (set_hmac schlaegt fehl), nach disconnect()
-// wieder aenderbar.
 TEST_CASE("directly constructed client is configured via security(), options() and set_transport_factory()")
 {
     FakeNetwork net;
@@ -92,14 +82,12 @@ TEST_CASE("directly constructed client is configured via security(), options() a
     CHECK_FALSE(client.ready());
     CHECK_FALSE(client.connection_info().has_value());
 
-    // Ohne Credentials scheitert connect() an der Konfiguration.
     client.set_transport_factory(net.factory());
     auto missing = client.connect();
     REQUIRE_FALSE(missing.has_value());
     CHECK(missing.error().code == ErrorCode::MissingCredentials);
     CHECK(net.dial_count() == 0);
 
-    // Credentials, erwartete Identitaet und Optionen nachtraeglich setzen.
     REQUIRE(client.security().set_hmac(*HmacCredentials::from_hex("1", kKeyHex)).has_value());
     client.security().set_expected_device_id("esp32-test");
     client.options() = quick_options();
@@ -113,7 +101,7 @@ TEST_CASE("directly constructed client is configured via security(), options() a
     REQUIRE(client.connection_info().has_value());
     CHECK(client.connection_info()->firmware_version == "9.9.9");
 
-    // Verbunden: Sicherheitsparameter gesperrt; nach disconnect() wieder frei.
+    // Connected: security parameters locked; free again after disconnect().
     CHECK(client.security().locked());
     CHECK_FALSE(client.security().set_hmac(*HmacCredentials::from_hex("1", kKeyHex)).has_value());
     REQUIRE(client.disconnect().has_value());
@@ -121,11 +109,6 @@ TEST_CASE("directly constructed client is configured via security(), options() a
     CHECK_FALSE(client.security().locked());
 }
 
-// Die asynchronen Varianten melden ueber ihre Completion: async_connect
-// liefert die ConnectionInfo, sobald der Client Ready ist; async_disconnect
-// ruft die Completion erst, wenn der Transport tatsaechlich geschlossen ist.
-// Eine leere Completion und ein disconnect() im getrennten Zustand sind
-// zulaessig.
 TEST_CASE("async_connect and async_disconnect report through their completions")
 {
     FakeNetwork net;
@@ -146,19 +129,17 @@ TEST_CASE("async_connect and async_disconnect report through their completions")
     auto df = disconnected.get_future();
     REQUIRE(df.wait_for(5s) == std::future_status::ready);
     CHECK(df.get().has_value());
-    // Completion kommt erst, wenn die Verbindung wirklich zu ist.
+    // The completion only arrives once the connection is really closed.
     CHECK(client.state() == ClientState::Disconnected);
     CHECK_FALSE(transport->is_open());
 
-    // Ohne Completion erlaubt, und disconnect() im Ruhezustand ist ein No-op.
+    // Allowed without a completion, and disconnect() when idle is a no-op.
     client.async_disconnect(nullptr);
     CHECK(client.disconnect().has_value());
 }
 
-// Blockierende Aufrufe (connect(), disconnect(), ein Datenpunkt-Read)
-// duerfen nicht aus einem Event-Callback (IO-Thread) gerufen werden, weil
-// sie auf diesen Thread warten wuerden. Alle drei liefern dort sofort
-// InvalidState statt zu verklemmen, die Verbindung bleibt Ready.
+// Blocking calls from an event callback would wait on their own
+// IO thread.
 TEST_CASE("blocking calls on the IO thread are refused instead of deadlocking")
 {
     FakeNetwork net;
@@ -182,10 +163,6 @@ TEST_CASE("blocking calls on the IO thread are refused instead of deadlocking")
     CHECK(client.ready());
 }
 
-// Die OTA-Policy wird beim Handshake genau einmal mit der Firmware-Version
-// aus dem ota_check des Geraets befragt; ihre Antwort NoUpdate geht als
-// ota_none an das Geraet. Geprueft fuer beide Wege, die Policy zu setzen
-// (Builder und Setter am fertigen Client).
 TEST_CASE("OTA policy from set_ota_policy() and with_ota_policy() decides the proof answer")
 {
     FakeNetwork net;
@@ -207,22 +184,18 @@ TEST_CASE("OTA policy from set_ota_policy() and with_ota_policy() decides the pr
         client.set_ota_policy(policy);
         REQUIRE(client.connect().has_value());
     }
-    // Gemeinsame Erwartung beider SECTIONs.
+    // Shared expectation of both SECTIONs.
     CHECK(policy->checks == 1);
     CHECK(policy->last_version == "9.9.9");
     CHECK(frame_of(net, "ota_none").has_value());
 }
 
-// Builder-Varianten: with_tls mit nicht vorhandenen Dateien laesst build()
-// mit FileNotReadable scheitern, ein leerer Credential-Provider mit
-// MissingCredentials. Ein gueltiger Provider ersetzt with_hmac (Verbindung
-// gelingt), und with_reconnect({.enabled = false}) landet in den Optionen
-// (die Wirkung prueft "disabled reconnect ..." in test_client_reconnect).
+// The effect of with_reconnect({.enabled = false}) is checked by
+// "disabled reconnect ..." in test_client_reconnect.
 TEST_CASE("builder: with_tls validates files, with_credential_provider and with_reconnect are applied")
 {
     FakeNetwork net;
 
-    // Fehlerfaelle: unlesbare TLS-Dateien, Provider = nullptr.
     auto bad_tls = Client::builder(Endpoint{"192.0.2.10"})
                        .with_tls(TlsCredentials::mutual_tls("/nonexistent/ca.pem", "/nonexistent/c.pem",
                                                             "/nonexistent/k.pem"))
@@ -238,8 +211,7 @@ TEST_CASE("builder: with_tls validates files, with_credential_provider and with_
     REQUIRE_FALSE(null_provider.has_value());
     CHECK(null_provider.error().code == ErrorCode::MissingCredentials);
 
-    // Gutfall: eigener Provider (gleicher Schluessel wie das FakeDevice)
-    // und abgeschalteter Reconnect.
+    // Custom provider with the FakeDevice's key.
     auto provider = std::make_shared<FixedCredentialProvider>(
         "1", HmacKey(std::vector<std::uint8_t>(32, 0x42)), "esp32-test");
     auto built = Client::builder(Endpoint{"fake"})
@@ -253,9 +225,6 @@ TEST_CASE("builder: with_tls validates files, with_credential_provider and with_
     REQUIRE(client.connect().has_value());
 }
 
-// Ein verbundener Client bleibt nach Move-Konstruktion und nach
-// Move-Zuweisung (in einen anderen, unverbundenen Client) Ready, und ueber
-// das Zielobjekt lassen sich weiterhin Datenpunkte lesen.
 TEST_CASE("client move construction and move assignment keep the connection")
 {
     FakeNetwork net;
@@ -273,17 +242,12 @@ TEST_CASE("client move construction and move assignment keep the connection")
     REQUIRE(uptime.has_value());
 }
 
-// Rohzugriff auf das Protokoll: async_request liefert die Antwort des
-// Geraets (dp_report) an die Completion; send() schickt eine Nachricht ohne
-// Antwort ab, die beim Geraet mit Inhalt und Signatur ankommt; ein Request
-// mit unbekanntem Typ ergibt einen Fehlerwert.
 TEST_CASE("raw(): async_request completes with the response, send() is fire-and-forget")
 {
     FakeNetwork net;
     Client client = build_client(net);
     REQUIRE(client.connect().has_value());
 
-    // async_request: Antwort kommt ueber die Completion.
     std::promise<Result<nlohmann::json>> reply;
     client.raw().async_request({.type = "dp_read", .body = {{"names", {"System_Uptime"}}}},
                                [&](Result<nlohmann::json> r) { reply.set_value(std::move(r)); });
@@ -294,23 +258,19 @@ TEST_CASE("raw(): async_request completes with the response, send() is fire-and-
     CHECK((*response)["type"] == "dp_report");
     CHECK((*response)["dp"].contains("System_Uptime"));
 
-    // send(): keine Antwort erwartet, nur Ankunft beim Geraet pruefen.
     client.raw().send("ota_cancel", {{"reason", "raw-test"}});
     REQUIRE(eventually([&] { return frame_of(net, "ota_cancel").has_value(); }));
     const auto cancel = *frame_of(net, "ota_cancel");
     CHECK(cancel["reason"] == "raw-test");
-    CHECK(cancel.contains("auth"));   // ota_cancel ist Control -> signiert
+    CHECK(cancel.contains("auth"));   // ota_cancel is control -> signed
 
-    // Unbekannter Typ: Fehler als Wert, kein Absturz.
     auto unknown = client.raw().request({.type = "no_such_type"});
     REQUIRE_FALSE(unknown.has_value());
 }
 
-// Regression: send() mit einem Typ, den die Nachrichtentabelle nicht kennt,
-// liess frueher build_message() auf dem IO-Thread werfen (std::terminate).
-// Erwartet: die Nachricht wird verworfen, beim Geraet kommt nichts an und
-// der Client arbeitet danach normal weiter. Ein ungebundenes RawProtocol
-// verwirft send() ebenfalls, statt eine leere std::function zu rufen.
+// Regression: send() with an unknown type made build_message() throw on the
+// IO thread (std::terminate). An unbound RawProtocol likewise discards
+// send() instead of calling an empty std::function.
 TEST_CASE("raw().send() drops unknown message types instead of crashing")
 {
     FakeNetwork net;
@@ -319,8 +279,8 @@ TEST_CASE("raw().send() drops unknown message types instead of crashing")
 
     client.raw().send("no_such_type", {{"x", 1}});
 
-    // Ein Read danach laeuft ueber denselben IO-Thread: kommt er an, hat
-    // der Thread die unbekannte Nachricht ueberlebt.
+    // A read afterwards runs via the same IO thread: if it arrives, the
+    // thread survived the unknown message.
     auto uptime = client.datapoints().read(dp::System_Uptime);
     REQUIRE(uptime.has_value());
     CHECK_FALSE(frame_of(net, "no_such_type").has_value());
@@ -329,10 +289,8 @@ TEST_CASE("raw().send() drops unknown message types instead of crashing")
     CHECK_NOTHROW(unbound.send("ota_cancel", {}));
 }
 
-// Regression: Scheitert schon das Erzeugen des Transports (hier: die
-// Factory liefert keinen Dialer), blieb die Sicherheitskonfiguration
-// frueher gesperrt, obwohl nie eine Verbindung bestand. Erwartet: connect()
-// meldet den Fehler, der Client ist Disconnected und set_hmac() geht wieder.
+// Regression: if creating the transport already failed, the security
+// configuration stayed locked although a connection never existed.
 TEST_CASE("a failed dialer creation leaves the security configuration unlocked")
 {
     auto built = Client::builder(Endpoint{"fake"})
@@ -355,8 +313,8 @@ TEST_CASE("a failed dialer creation leaves the security configuration unlocked")
     CHECK(status.has_value());
 }
 
-// with_reconnect() gilt unabhaengig von der Aufrufreihenfolge: ein spaeteres
-// with_options() ersetzt die uebrigen Optionen, nicht die Reconnect-Policy.
+// with_reconnect() applies regardless of call order: a later
+// with_options() replaces the other options, not the reconnect policy.
 TEST_CASE("builder: with_reconnect survives a later with_options")
 {
     FakeNetwork net;
@@ -370,12 +328,9 @@ TEST_CASE("builder: with_reconnect survives a later with_options")
                      .build();
     REQUIRE(built.has_value());
     CHECK_FALSE(built->options().reconnect.enabled);
-    // Die uebrigen Optionen stammen aus with_options().
     CHECK(built->options().handshake_timeout == options.handshake_timeout);
 }
 
-// Ein default-konstruiertes RawProtocol ohne Client dahinter darf nicht
-// abstuerzen: request() liefert den Fehlercode Internal.
 TEST_CASE("an unbound RawProtocol reports an internal error from request()")
 {
     RawProtocol raw;
@@ -384,18 +339,12 @@ TEST_CASE("an unbound RawProtocol reports an internal error from request()")
     CHECK(result.error().code == ErrorCode::Internal);
 }
 
-// Log-Dienst ueber die echte Session: read() uebersetzt die Abfrage in die
-// Felder des log_read-Frames (since_seq, min_level, max_records) und liefert
-// den Batch des Geraets; read_previous()/read_all() funktionieren mit leerem
-// Log; ack_previous() (sync und async) sendet log_ack_prev mit der boot_id;
-// clear_runtime() und flush() schreiben Log_Command = 1 bzw. 3.
 TEST_CASE("log services run through the client session")
 {
     FakeNetwork net;
     Client client = build_client(net);
     REQUIRE(client.connect().has_value());
 
-    // Lesen mit Filter: Abbildung auf die Felder des log_read-Frames.
     auto batch = client.logs().read({.since_sequence = 5, .minimum_level = LogLevel::Warning, .max_records = 10});
     REQUIRE(batch.has_value());
     CHECK(batch->boot_id == 11);
@@ -410,7 +359,6 @@ TEST_CASE("log services run through the client session")
     REQUIRE(all.has_value());
     CHECK(all->empty());
 
-    // Quittieren des Vorgaenger-Logs, blockierend und asynchron.
     auto ack = client.logs().ack_previous(11);
     REQUIRE(ack.has_value());
     CHECK(ack->ok);
@@ -422,7 +370,7 @@ TEST_CASE("log services run through the client session")
     REQUIRE(af.wait_for(3s) == std::future_status::ready);
     CHECK(af.get()->ok);
 
-    // Log-Kommandos laufen als dp_write auf den Datenpunkt Log_Command.
+    // Log commands run as a dp_write to the datapoint Log_Command.
     REQUIRE(client.logs().clear_runtime().has_value());
     REQUIRE(client.logs().flush().has_value());
     std::vector<int> log_commands;
@@ -431,18 +379,12 @@ TEST_CASE("log services run through the client session")
     CHECK(log_commands == std::vector<int>{1, 3});
 }
 
-// Kommando-Dienst ueber die echte Session: restart_pump() und reboot()
-// senden die Kommandos "restart" bzw. "reboot", die async-Varianten melden
-// ueber ihre Completion, raw() reicht Zielzustand bzw. duration_steps
-// unveraendert durch. Ein leerer Kommandoname wird lokal mit
-// ConstraintViolation abgelehnt. Alle command-Frames muessen signiert sein.
 TEST_CASE("command service: restart, reboot, async variants and raw commands through the client")
 {
     FakeNetwork net;
     Client client = build_client(net);
     REQUIRE(client.connect().has_value());
 
-    // Benannte Kommandos, blockierend.
     auto restart = client.commands().restart_pump();
     REQUIRE(restart.has_value());
     CHECK(restart->applied());
@@ -452,7 +394,6 @@ TEST_CASE("command service: restart, reboot, async variants and raw commands thr
     REQUIRE(reboot.has_value());
     CHECK(reboot->command == "reboot");
 
-    // Asynchrone Varianten (benannt und roh mit Zielzustand "Auto").
     std::promise<Result<CommandResult>> async_restart;
     client.commands().async_restart_pump([&](Result<CommandResult> r) { async_restart.set_value(std::move(r)); });
     auto rf = async_restart.get_future();
@@ -467,7 +408,6 @@ TEST_CASE("command service: restart, reboot, async variants and raw commands thr
     REQUIRE(arf.wait_for(3s) == std::future_status::ready);
     CHECK(arf.get()->applied());
 
-    // Rohes Kommando mit duration_steps, danach der ungueltige leere Name.
     auto raw = client.commands().raw("turn_on_duration", std::nullopt, 4u);
     REQUIRE(raw.has_value());
     CHECK(raw->command == "turn_on_duration");
@@ -476,8 +416,7 @@ TEST_CASE("command service: restart, reboot, async variants and raw commands thr
     REQUIRE_FALSE(empty.has_value());
     CHECK(empty.error().code == ErrorCode::ConstraintViolation);
 
-    // Beim Geraet angekommen: jeder command-Frame signiert, target_state
-    // und duration_steps der Raw-Kommandos enthalten.
+    // Every command frame must arrive at the device signed.
     bool saw_auto = false, saw_steps = false;
     for (const auto& f : net.current_device()->received()) {
         if (f["type"] != "command") continue;
@@ -489,10 +428,6 @@ TEST_CASE("command service: restart, reboot, async variants and raw commands thr
     CHECK(saw_steps);
 }
 
-// Wartungsdienst: persist_network_config() schreibt Network_Save = 1. Das
-// Diagnosekommando force_poor_link() wird ohne enable_test_commands lokal
-// abgelehnt; nach dem Setzen der Option bei bestehender Verbindung wird es
-// sofort als Kommando "link_fault" gesendet.
 TEST_CASE("maintenance service through the client honours enable_test_commands")
 {
     FakeNetwork net;
@@ -513,8 +448,6 @@ TEST_CASE("maintenance service through the client honours enable_test_commands")
     CHECK(allowed->command == "link_fault");
 }
 
-// metrics() ist vor dem ersten connect() aufrufbar und liefert Nullen; nach
-// einem beantworteten Read zaehlen submitted und completed mindestens 1.
 TEST_CASE("metrics() is empty without a session and counts requests with one")
 {
     FakeNetwork net;
@@ -530,8 +463,6 @@ TEST_CASE("metrics() is empty without a session and counts requests with one")
     CHECK(busy.completed >= 1);
 }
 
-// Ein Read auf einem nie verbundenen Client schlaegt sofort mit NotConnected
-// fehl, statt zu blockieren oder in einen Timeout zu laufen.
 TEST_CASE("requests while disconnected fail with NotConnected")
 {
     FakeNetwork net;
@@ -541,9 +472,9 @@ TEST_CASE("requests while disconnected fail with NotConnected")
     CHECK(read.error().code == ErrorCode::NotConnected);
 }
 
-// Regression: Nach einem disconnect() meldete ein connect() mit
-// unvollstaendiger Konfiguration "cancelled" statt des eigentlichen
-// Konfigurationsfehlers, weil das Trenn-Merkmal noch gesetzt war.
+// Regression: after a disconnect(), a connect() with an incomplete
+// configuration reported "cancelled" instead of the actual
+// configuration error because the disconnect flag was still set.
 TEST_CASE("connect after disconnect reports the configuration error, not cancelled")
 {
     Client client{Endpoint{"192.0.2.1"}};
@@ -554,8 +485,8 @@ TEST_CASE("connect after disconnect reports the configuration error, not cancell
     CHECK(result.error().code == ErrorCode::MissingCredentials);
 }
 
-// Regression: async_request() auf einem ungebundenen RawProtocol warf
-// std::bad_function_call. Erwartet: der Handler erhaelt einen Fehler.
+// Regression: async_request() on an unbound RawProtocol threw
+// std::bad_function_call.
 TEST_CASE("raw async_request without a bound client fails through the handler")
 {
     RawProtocol unbound;

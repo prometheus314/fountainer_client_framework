@@ -2,10 +2,8 @@
 // Copyright (c) 2026 Melowsyne Unipessoal Lda
 // Author: Sascha G. Eurich <se@melowsyne.com>
 //
-// HMAC-Auth: der GOLDEN VECTOR (AUTH-CONTRACT.md, identisch zu
-// fountainer_server/tests/test_auth_golden.py und zur ESP32-Seite) ist das
-// Gate fuer die Interoperabilitaet — schlaegt er fehl, stimmt die
-// Kanonisierung oder die MAC-Bildung nicht.
+// HMAC auth. The golden vector (AUTH-CONTRACT.md, identical to the server and
+// ESP32 side) is the gate for interoperability.
 #include "fountainer/protocol/auth.hpp"
 
 
@@ -19,7 +17,7 @@ using nlohmann::json;
 
 namespace {
 
-// Testschluessel des Golden Vectors (KEIN Geheimnis): 000102...1f
+// Test key of the golden vector (NOT a secret): 000102...1f
 std::vector<std::uint8_t> golden_key()
 {
     std::vector<std::uint8_t> key(32);
@@ -29,8 +27,7 @@ std::vector<std::uint8_t> golden_key()
     return key;
 }
 
-// Auth-Kontext des Golden Vectors: Golden-Key, kid "1", Geraete-ID sowie
-// server_nonce und client_nonce aus dem AUTH-CONTRACT.
+// Auth context of the golden vector per AUTH-CONTRACT.
 AuthContext golden_ctx()
 {
     return AuthContext{golden_key(), "1", "esp32-a1b2c3d4e5f6",
@@ -38,8 +35,7 @@ AuthContext golden_ctx()
                        "Yt8m1Q5fT3oQh2bJ0a9w7w=="};
 }
 
-// Nachricht des Golden Vectors: command "set_state" mit target_state "On"
-// samt Envelope-Feldern (v, type, ts, msg_id), noch ohne auth-Block.
+// Message of the golden vector, still without the auth block.
 json golden_msg()
 {
     return {{"v", 2}, {"type", "command"}, {"ts", 1718370040000},
@@ -49,9 +45,6 @@ json golden_msg()
 
 }  // namespace
 
-// Von der Golden-Nachricht bleiben nach Abzug der Envelope-Felder nur
-// command und target_state; kanonische Serialisierung und SHA-256 muessen
-// byte-genau den Vertragswerten entsprechen.
 TEST_CASE("golden vector: canonical body and hash")
 {
     const json msg = golden_msg();
@@ -61,8 +54,6 @@ TEST_CASE("golden vector: canonical body and hash")
           "df69a908821ed289cbaf08d81b4ae7369a6099afb684e1925890053cd255e9e2");
 }
 
-// MAC der Golden-Nachricht in Richtung s2c mit kid "1" und seq 1 muss den
-// im AUTH-CONTRACT festgelegten base64-Wert ergeben (MAC-Eingabe + HMAC).
 TEST_CASE("golden vector: mac")
 {
     const json msg = golden_msg();
@@ -71,9 +62,6 @@ TEST_CASE("golden vector: mac")
     CHECK(compute_mac(ctx.key, raw) == "QsNu1LP0C0yOt5Gvftvbzg==");
 }
 
-// sign() setzt auth {kid, seq, mac} und verify() akzeptiert die Nachricht
-// mit demselben Kontext; nach Aenderung eines Body-Werts schlaegt verify()
-// mit mac_mismatch fehl.
 TEST_CASE("sign/verify roundtrip and tamper detection")
 {
     const AuthContext ctx = golden_ctx();
@@ -92,9 +80,6 @@ TEST_CASE("sign/verify roundtrip and tamper detection")
     CHECK(tampered.reason == "mac_mismatch");
 }
 
-// verify() nennt den passenden Ablehnungsgrund: ohne auth-Block
-// missing_auth, bei fremdem kid kid_mismatch, bei nicht ganzzahliger seq
-// bad_seq (jeweils bevor der MAC ueberhaupt verglichen wird).
 TEST_CASE("verify rejects missing auth, kid mismatch, bad seq")
 {
     const AuthContext ctx = golden_ctx();
@@ -108,21 +93,18 @@ TEST_CASE("verify rejects missing auth, kid mismatch, bad seq")
     CHECK(verify(msg, ctx, Direction::S2c).reason == "bad_seq");
 }
 
-// AntiReplay akzeptiert nur streng steigende Sequenzen: gleiche oder
-// kleinere Werte werden abgelehnt und veraendern den gemerkten Stand nicht.
 TEST_CASE("anti-replay: strictly increasing")
 {
     AntiReplay replay;
     CHECK(replay.check(1));
     CHECK(replay.check(2));
-    CHECK_FALSE(replay.check(2));   // gleich -> Replay
-    CHECK_FALSE(replay.check(1));   // kleiner -> Replay
+    CHECK_FALSE(replay.check(2));   // equal -> replay
+    CHECK_FALSE(replay.check(1));   // smaller -> replay
     CHECK(replay.check(3));
     CHECK(replay.last() == 3);
 }
 
-// Regression: Vorzeichenlose Zahlen ueber 2^63 gingen als negative Zahl in
-// die MAC-Eingabe ein. Erwartet: der Wert steht unveraendert im Eingabetext.
+// Regression: numbers above 2^63 entered the MAC input as a negative number.
 TEST_CASE("mac input keeps large unsigned envelope numbers intact")
 {
     AuthContext ctx;

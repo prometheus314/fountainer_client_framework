@@ -2,10 +2,8 @@
 // Copyright (c) 2026 Melowsyne Unipessoal Lda
 // Author: Sascha G. Eurich <se@melowsyne.com>
 //
-// Tests fuer make_ssl_context() und WssTransport gegen einen In-Process-
-// WSS-Server (Beast, 127.0.0.1) mit zur Laufzeit erzeugten Zertifikaten:
-// mTLS-Handshake, Subprotocol, Senden/Empfangen, Frame-Limit, Close-Pfade,
-// Abbruch und Fehlerklassen. Kein externes Netz, kein Geraet.
+// make_ssl_context() and WssTransport against an in-process WSS server (Beast,
+// 127.0.0.1) with certificates generated at runtime. No external network, no device.
 #include <catch2/catch_test_macros.hpp>
 
 #include <atomic>
@@ -51,18 +49,16 @@ using tcp = asio::ip::tcp;
 
 namespace {
 
-// --- Zertifikate --------------------------------------------------------------
+// --- Certificates -------------------------------------------------------------
 
-// Selbstsigniertes CA:TRUE-Zertifikat (EC P-256), dient zugleich als CA,
-// Server- und Client-Zertifikat. SAN: localhost + 127.0.0.1 (einstellbar).
+// Self-signed CA:TRUE certificate (EC P-256), serves as CA, server and
+// client certificate at once. SAN: localhost + 127.0.0.1 (configurable).
 struct TestPki {
     std::filesystem::path dir;
     std::string cert;
     std::string key;
 
-    // Erzeugt Schluessel und Zertifikat (CN = name, 1 h gueltig) und legt
-    // beide als <name>.crt.pem / <name>.key.pem im Verzeichnis base ab.
-    // san: Inhalt der subjectAltName-Erweiterung.
+    // CN = name, valid for 1 h; files <name>.crt.pem / <name>.key.pem in base.
     TestPki(const std::filesystem::path& base, const std::string& name,
             const char* san = "DNS:localhost,IP:127.0.0.1")
     {
@@ -113,7 +109,7 @@ struct TestPki {
     }
 };
 
-// Legt ein eindeutiges Verzeichnis (PID + Zaehler) im System-Temp an.
+// Creates a unique directory (PID + counter) in the system temp.
 std::filesystem::path make_temp_dir()
 {
     static std::atomic<int> counter{0};
@@ -124,8 +120,7 @@ std::filesystem::path make_temp_dir()
     return dir;
 }
 
-// Temporaeres Verzeichnis fuer die Zertifikatsdateien eines Tests; wird im
-// Destruktor samt Inhalt wieder geloescht.
+// Temporary directory of a test; the destructor deletes it.
 struct TempDir {
     std::filesystem::path path = make_temp_dir();
     ~TempDir()
@@ -137,14 +132,12 @@ struct TempDir {
 
 // --- Server -------------------------------------------------------------------
 
-// Synchroner Beast-WSS-Server fuer GENAU eine Verbindung: verlangt ein
-// Client-Zertifikat, antwortet mit Subprotocol "fountain", echot Textframes;
-// "close-me" schliesst serverseitig.
+// Synchronous Beast WSS server for EXACTLY one connection: requires a
+// client certificate, answers with subprotocol "fountain", echoes text frames;
+// "close-me" closes from the server side.
 class EchoServer {
 public:
-    // Lauscht auf einem freien Port von 127.0.0.1, nimmt pki als eigenes
-    // Zertifikat und als CA fuer Client-Zertifikate und startet den
-    // Server-Thread.
+    // Free port on 127.0.0.1; pki is its own certificate and the CA for clients.
     explicit EchoServer(const TestPki& pki)
         : ssl_(asio::ssl::context::tls_server),
           acceptor_(io_, tcp::endpoint(asio::ip::make_address("127.0.0.1"), 0))
@@ -156,7 +149,6 @@ public:
         thread_ = std::thread([this] { serve(); });
     }
 
-    // Schliesst den Acceptor und wartet auf das Ende des Server-Threads.
     ~EchoServer()
     {
         boost::system::error_code ignored;
@@ -164,22 +156,19 @@ public:
         if (thread_.joinable()) thread_.join();
     }
 
-    // Vom Betriebssystem vergebener Port des Servers.
     std::uint16_t port() const { return acceptor_.local_endpoint().port(); }
 
-    // Vom Client im Upgrade-Request angefragtes Sec-WebSocket-Protocol.
+    // Sec-WebSocket-Protocol requested by the client in the upgrade request.
     std::string requested_subprotocol() const
     {
         std::lock_guard lock(mutex_);
         return subprotocol_;
     }
-    // Pfad (Request-Target) des Upgrade-Requests.
     std::string requested_path() const
     {
         std::lock_guard lock(mutex_);
         return path_;
     }
-    // Alle bisher vom Client empfangenen Textframes.
     std::vector<std::string> received() const
     {
         std::lock_guard lock(mutex_);
@@ -187,9 +176,8 @@ public:
     }
 
 private:
-    // Server-Thread: eine Verbindung annehmen, TLS- und WebSocket-Handshake
-    // (Upgrade-Request von Hand lesen, um Subprotocol und Pfad zu merken),
-    // danach Echo-Schleife bis zum Fehler oder "close-me".
+    // Accept one connection; the upgrade request is read by hand to remember
+    // subprotocol and path. Then echo until an error or "close-me".
     void serve()
     {
         boost::system::error_code ec;
@@ -227,7 +215,7 @@ private:
             }
             if (text == "close-me") {
                 ws.close(websocket::close_code::normal, ec);
-                // Restliche Frames bis zum Close-Ack lesen.
+                // Read the remaining frames up to the close ack.
                 beast::flat_buffer drain;
                 while (!ec) ws.read(drain, ec);
                 return;
@@ -248,15 +236,14 @@ private:
     std::vector<std::string> received_;
 };
 
-// --- Client-Seite -----------------------------------------------------------
+// --- Client side ------------------------------------------------------------
 
-// IO-Thread fuer den Transport (wie im Client: ein Thread, alles darauf).
+// IO thread for the transport (as in the client: one thread, everything on it).
 struct ClientIo {
     asio::io_context io;
     asio::executor_work_guard<asio::io_context::executor_type> guard = asio::make_work_guard(io);
     std::thread thread{[this] { io.run(); }};
 
-    // Stoppt den io_context und wartet auf den Thread.
     ~ClientIo()
     {
         guard.reset();
@@ -264,14 +251,12 @@ struct ClientIo {
         if (thread.joinable()) thread.join();
     }
 
-    // Fuehrt f auf dem IO-Thread aus (Transport-Aufrufe gehoeren dorthin).
+    // Runs f on the IO thread (transport calls belong there).
     template <typename F>
     void post(F&& f) { asio::post(io, std::forward<F>(f)); }
 };
 
-// Erzeugt einen noch nicht geoeffneten WssTransport nach 127.0.0.1:port mit
-// den gegebenen TLS-Credentials und deren Identitaetspolicy; Idle-Timeout
-// aus, Connect-Timeout einstellbar.
+// Not yet opened WssTransport to 127.0.0.1:port; idle timeout off.
 std::shared_ptr<WssTransport> make_transport(ClientIo& cio, const TlsCredentials& tls,
                                              std::uint16_t port,
                                              std::chrono::seconds timeout = 5s)
@@ -285,8 +270,7 @@ std::shared_ptr<WssTransport> make_transport(ClientIo& cio, const TlsCredentials
                                 tls.identity_policy(), options);
 }
 
-// Ruft async_open auf dem IO-Thread und wartet blockierend (max. 10 s) auf
-// das Ergebnis.
+// async_open on the IO thread, waits blocking (max. 10 s).
 Result<TransportPtr> open(ClientIo& cio, const std::shared_ptr<WssTransport>& transport)
 {
     std::promise<Result<TransportPtr>> promise;
@@ -298,8 +282,7 @@ Result<TransportPtr> open(ClientIo& cio, const std::shared_ptr<WssTransport>& tr
     return future.get();
 }
 
-// Ruft async_send auf dem IO-Thread und wartet blockierend (max. 10 s) auf
-// den Sende-Status.
+// async_send on the IO thread, waits blocking (max. 10 s).
 Status send(ClientIo& cio, const std::shared_ptr<WssTransport>& transport, std::string frame)
 {
     std::promise<Status> promise;
@@ -311,7 +294,7 @@ Status send(ClientIo& cio, const std::shared_ptr<WssTransport>& transport, std::
     return future.get();
 }
 
-// Freier Port ohne Listener (Bind, Port merken, schliessen).
+// Free port without a listener (bind, remember the port, close).
 std::uint16_t closed_port()
 {
     asio::io_context io;
@@ -321,18 +304,12 @@ std::uint16_t closed_port()
 
 }  // namespace
 
-// make_ssl_context() mit zwei unabhaengigen Zertifikaten a und b: gueltige
-// mTLS- und reine Server-Credentials ergeben einen Kontext. Fehlende
-// Schluesseldatei und eine CA-Datei ohne PEM-Inhalt liefern FileNotReadable,
-// ein Schluessel, der nicht zum Zertifikat gehoert, einen Configuration-
-// Fehler. Mit abgeschalteter Peer-Pruefung ist keine CA-Datei noetig.
 TEST_CASE("make_ssl_context validates files and the key/certificate pair")
 {
     TempDir tmp;
     TestPki a(tmp.path, "a");
     TestPki b(tmp.path, "b");
 
-    // Gutfaelle: mTLS (a als CA und Client-Zertifikat) und nur CA.
     auto good = make_ssl_context(TlsCredentials::mutual_tls(a.cert, a.cert, a.key));
     REQUIRE(good.has_value());
     CHECK(*good != nullptr);
@@ -340,36 +317,27 @@ TEST_CASE("make_ssl_context validates files and the key/certificate pair")
     auto server_only = make_ssl_context(TlsCredentials::server_only(a.cert));
     CHECK(server_only.has_value());
 
-    // Schluesseldatei existiert nicht.
     auto missing = make_ssl_context(TlsCredentials::mutual_tls(a.cert, a.cert, (tmp.path / "nope").string()));
     REQUIRE_FALSE(missing.has_value());
     CHECK(missing.error().code == ErrorCode::FileNotReadable);
 
-    // Schluessel passt nicht zum Zertifikat.
     auto mismatch = make_ssl_context(TlsCredentials::mutual_tls(a.cert, a.cert, b.key));
     REQUIRE_FALSE(mismatch.has_value());
     CHECK(mismatch.error().domain == ErrorDomain::Configuration);
 
-    // Kein PEM: Beast/OpenSSL-Fehler wird als FileNotReadable gemeldet.
+    // Not PEM: the Beast/OpenSSL error is reported as FileNotReadable.
     const auto garbage = (tmp.path / "garbage.pem").string();
     { FILE* f = std::fopen(garbage.c_str(), "w"); std::fputs("not a cert", f); std::fclose(f); }
     auto bad_ca = make_ssl_context(TlsCredentials::server_only(garbage));
     REQUIRE_FALSE(bad_ca.has_value());
     CHECK(bad_ca.error().code == ErrorCode::FileNotReadable);
 
-    // Unsicherer Modus braucht keine CA-Datei.
+    // Insecure mode needs no CA file.
     auto unsafe_tls = TlsCredentials::server_only("");
     unsafe_tls.set_unsafe_options({.disable_peer_verification = true});
     CHECK(make_ssl_context(unsafe_tls).has_value());
 }
 
-// Gutfall gegen den Echo-Server: async_open gelingt mit Client-Zertifikat
-// und fragt Subprotocol "fountain" auf Pfad "/ws" an; ein zweites async_open
-// ist ein Internal-Fehler. Ein gesendeter Textframe kommt als Echo beim
-// Receive-Handler an. Frames ueber kMaxTxFrameSize werden lokal mit
-// FrameTooLarge abgelehnt, genau die Grenze geht durch. close() meldet
-// TransportClosed genau einmal an den Close-Handler, ist wiederholbar, und
-// Senden danach ergibt NotConnected.
 TEST_CASE("WssTransport opens with mTLS, negotiates the subprotocol and exchanges text frames")
 {
     TempDir tmp;
@@ -381,8 +349,6 @@ TEST_CASE("WssTransport opens with mTLS, negotiates the subprotocol and exchange
                                                 EndpointIdentityPolicy::VerifyCertificateChainOnly);
     auto transport = make_transport(cio, tls, server.port());
 
-    // Handler registrieren: empfangene Frames sammeln, Close-Aufrufe
-    // zaehlen und den ersten Close-Fehler festhalten.
     std::mutex mutex;
     std::vector<std::string> received;
     std::promise<void> got_echo;
@@ -400,7 +366,6 @@ TEST_CASE("WssTransport opens with mTLS, negotiates the subprotocol and exchange
     });
     CHECK_FALSE(transport->is_open());
 
-    // Oeffnen: TLS- und WebSocket-Handshake, Upgrade-Request pruefen.
     auto opened = open(cio, transport);
     REQUIRE(opened.has_value());
     CHECK(opened->get() == transport.get());
@@ -408,12 +373,11 @@ TEST_CASE("WssTransport opens with mTLS, negotiates the subprotocol and exchange
     CHECK(server.requested_subprotocol() == "fountain");
     CHECK(server.requested_path() == "/ws");
 
-    // Zweites async_open auf derselben Instanz ist ein Fehler.
+    // A second async_open on the same instance is an error.
     auto again = open(cio, transport);
     REQUIRE_FALSE(again.has_value());
     CHECK(again.error().code == ErrorCode::Internal);
 
-    // Senden und Echo empfangen.
     REQUIRE(send(cio, transport, "ping").has_value());
     REQUIRE(got_echo.get_future().wait_for(5s) == std::future_status::ready);
     {
@@ -421,21 +385,19 @@ TEST_CASE("WssTransport opens with mTLS, negotiates the subprotocol and exchange
         CHECK(received.front() == "echo:ping");
     }
 
-    // Frame-Limit der Firmware: groessere Frames werden lokal abgelehnt.
+    // Frame limit of the firmware: larger frames are rejected locally.
     auto too_large = send(cio, transport, std::string(kMaxTxFrameSize + 1, 'x'));
     REQUIRE_FALSE(too_large.has_value());
     CHECK(too_large.error().code == ErrorCode::FrameTooLarge);
     CHECK(send(cio, transport, std::string(kMaxTxFrameSize, 'y')).has_value());
 
-    // Eigenes close(): Close-Handler genau einmal, danach nicht mehr offen.
+    // Own close(): close handler exactly once.
     cio.post([&] { transport->close(kCloseNormal, "test done"); });
     auto close_future = closed.get_future();
     REQUIRE(close_future.wait_for(5s) == std::future_status::ready);
     CHECK(close_future.get().code == ErrorCode::TransportClosed);
     CHECK_FALSE(transport->is_open());
 
-    // Nach dem Close: Senden scheitert, ein weiteres close() loest keinen
-    // zweiten Handler-Aufruf aus.
     auto after_close = send(cio, transport, "late");
     REQUIRE_FALSE(after_close.has_value());
     CHECK(after_close.error().code == ErrorCode::NotConnected);
@@ -444,10 +406,7 @@ TEST_CASE("WssTransport opens with mTLS, negotiates the subprotocol and exchange
     CHECK(close_calls == 1);
 }
 
-// Schliesst die Gegenstelle die Verbindung (der Server tut das auf den
-// Frame "close-me" hin), bekommt der Close-Handler einen Fehler der Domaene
-// Disconnected mit Code TransportClosed, und der Transport ist nicht mehr
-// offen.
+// The server closes in response to the frame "close-me".
 TEST_CASE("WssTransport reports a peer close through the close handler")
 {
     TempDir tmp;
@@ -472,17 +431,13 @@ TEST_CASE("WssTransport reports a peer close through the close handler")
     CHECK_FALSE(transport->is_open());
 }
 
-// Mit der Policy VerifyDnsName wird das Serverzertifikat gegen den Host des
-// Endpoints geprueft. Gutfall: Endpoint 127.0.0.1 passt zum IP-SAN des
-// Testzertifikats, das Oeffnen gelingt. Der Negativfall steht im Test
-// darunter.
 TEST_CASE("WssTransport verifies the DNS name or IP SAN under VerifyDnsName")
 {
     TempDir tmp;
     TestPki pki(tmp.path, "pki");
     EchoServer server(pki);
     ClientIo cio;
-    // Zertifikat traegt IP:127.0.0.1 -> Hostname-Pruefung besteht.
+    // The certificate carries IP:127.0.0.1 -> the hostname check passes.
     auto transport = make_transport(
         cio, TlsCredentials::mutual_tls(pki.cert, pki.cert, pki.key, EndpointIdentityPolicy::VerifyDnsName),
         server.port());
@@ -491,11 +446,8 @@ TEST_CASE("WssTransport verifies the DNS name or IP SAN under VerifyDnsName")
     cio.post([&] { transport->close(kCloseNormal, "bye"); });
 }
 
-// Negativfall der Namenspruefung: Die Kette ist gueltig (der Client vertraut
-// dem Zertifikat), aber der SAN nennt nur einen fremden Namen und nicht
-// 127.0.0.1. Unter VerifyDnsName muss das Oeffnen mit Tls/CertificateRejected
-// scheitern; dasselbe Zertifikat wird unter VerifyCertificateChainOnly
-// akzeptiert - der Unterschied ist also wirklich die Namenspruefung.
+// The chain is valid, only the SAN names a foreign name: the second
+// SECTION shows that the difference really is the name check.
 TEST_CASE("WssTransport rejects a certificate whose SAN does not match the host")
 {
     TempDir tmp;
@@ -528,9 +480,8 @@ TEST_CASE("WssTransport rejects a certificate whose SAN does not match the host"
     }
 }
 
-// Fehlerklassen beim Oeffnen und Randfaelle ohne Verbindung; die Einordnung
-// (Domaene, Code, retryable) steuert spaeter das Reconnect-Verhalten. Zwei
-// unabhaengige Zertifikate: server_pki fuer den Server, other als fremde CA.
+// The classification (domain, code, retryable) later controls the
+// reconnect behaviour.
 TEST_CASE("WssTransport classifies certificate, TCP and cancellation failures")
 {
     TempDir tmp;
@@ -538,8 +489,7 @@ TEST_CASE("WssTransport classifies certificate, TCP and cancellation failures")
     TestPki other(tmp.path, "other");
     ClientIo cio;
 
-    // Client vertraut nur "other": das Serverzertifikat faellt durch die
-    // Kettenpruefung -> Tls/CertificateRejected, nicht wiederholbar.
+    // The client trusts only "other": the server certificate fails chain verification.
     SECTION("server certificate from a foreign CA is rejected as not retryable")
     {
         EchoServer server(server_pki);
@@ -554,7 +504,6 @@ TEST_CASE("WssTransport classifies certificate, TCP and cancellation failures")
         CHECK_FALSE(opened.error().retryable);
     }
 
-    // Port ohne Listener: Tcp/ConnectFailed, wiederholbar.
     SECTION("refused TCP connection is a retryable ConnectFailed")
     {
         auto transport = make_transport(
@@ -566,11 +515,10 @@ TEST_CASE("WssTransport classifies certificate, TCP and cancellation failures")
         CHECK(opened.error().retryable);
     }
 
-    // cancel() bei haengendem Verbindungsaufbau (Connect-Timeout 30 s, also
-    // nicht der Ausloeser): die Open-Completion kommt zeitnah mit Cancelled.
+    // Connect timeout 30 s so that the timeout is not the trigger.
     SECTION("cancel() during the TLS handshake completes the open with Cancelled")
     {
-        // Listener, der nie antwortet: der TLS-Handshake haengt.
+        // Listener that never answers: the TLS handshake hangs.
         asio::io_context silent_io;
         tcp::acceptor silent(silent_io, tcp::endpoint(asio::ip::make_address("127.0.0.1"), 0));
         auto transport = make_transport(
@@ -591,8 +539,6 @@ TEST_CASE("WssTransport classifies certificate, TCP and cancellation failures")
         CHECK_FALSE(transport->is_open());
     }
 
-    // Nie geoeffneter Transport: send() liefert NotConnected, close() kehrt
-    // ohne Wirkung zurueck.
     SECTION("close() before open is harmless and send() reports NotConnected")
     {
         auto transport = make_transport(
@@ -607,11 +553,8 @@ TEST_CASE("WssTransport classifies certificate, TCP and cancellation failures")
     }
 }
 
-// cancel() zu beliebigen Zeitpunkten des Verbindungsaufbaus (DNS, TCP, TLS,
-// WebSocket-Upgrade oder schon offen): ein bereits eingereihter Handler der
-// naechsten Aufbaustufe darf den Transport danach nicht wieder oeffnen. Die
-// Open-Completion kommt in jedem Fall genau einmal, und nach dem Abbruch
-// ist der Transport zu.
+// An already enqueued handler of the next setup stage (DNS, TCP, TLS,
+// WebSocket upgrade) must not reopen the transport after cancel().
 TEST_CASE("cancel() at any stage of the connect leaves the transport closed")
 {
     TempDir tmp;
@@ -636,8 +579,8 @@ TEST_CASE("cancel() at any stage of the connect leaves the transport closed")
         cio.post([&] { transport->cancel(); });
         REQUIRE(opened.get_future().wait_for(10s) == std::future_status::ready);
 
-        // Alles abarbeiten lassen, was zum Zeitpunkt des Abbruchs noch
-        // eingereiht war.
+        // Let everything run that was still enqueued at the time of the
+        // abort.
         std::this_thread::sleep_for(50ms);
         std::promise<void> drained;
         cio.post([&] { drained.set_value(); });
