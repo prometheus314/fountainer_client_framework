@@ -1,4 +1,6 @@
-// Copyright (c) 2026 Melowsyne Unipessoal Lda, All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Melowsyne Unipessoal Lda
+// Author: Sascha G. Eurich <se@melowsyne.com>
 //
 // Client-Fassade Ende-zu-Ende ueber FakeTransport/FakeDevice (ohne Netz):
 // connect()/Ready, Services ueber die echte Session, Reconnect-Backoff,
@@ -22,8 +24,13 @@ using namespace std::chrono_literals;
 
 namespace {
 
+// HMAC-Schluessel (32 x 0x42) als Hex; identisch mit dem Default-Schluessel
+// des FakeDevice, damit der Handshake-Proof verifiziert werden kann.
 constexpr const char* kKeyHex = "4242424242424242424242424242424242424242424242424242424242424242";
 
+// Testaufbau: ein Client ueber dem FakeNetwork (kein echtes Netz), der alle
+// Zustandswechsel mitschreibt. Standard: kurze Reconnect-Abstaende und die
+// erwartete Geraete-ID "esp32-test" (Default des FakeDevice).
 struct ClientHarness {
     FakeNetwork net;
     std::vector<ConnectionStateChange> states;
@@ -31,6 +38,8 @@ struct ClientHarness {
     std::optional<Client> client;
     Subscription state_token;
 
+    // Baut den Client per Builder mit Fake-Transport-Factory und abonniert
+    // die Verbindungszustaende (Callback laeuft auf dem IO-Thread -> Mutex).
     explicit ClientHarness(ClientOptions options = quick_options(), std::string expected = "esp32-test")
     {
         auto built = Client::builder(Endpoint{"fake"})
@@ -47,6 +56,9 @@ struct ClientHarness {
         });
     }
 
+    // Optionen mit testtauglich kurzen Zeiten: Backoff 1 s .. 4 s, fester
+    // Auth-Abstand 2 s, kein Jitter (damit Abstaende messbar sind), 2 s
+    // Handshake- und Request-Timeout.
     static ClientOptions quick_options()
     {
         ClientOptions options;
@@ -59,6 +71,7 @@ struct ClientHarness {
         return options;
     }
 
+    // Bisher gemeldete Zielzustaende in der Reihenfolge ihres Eintreffens.
     std::vector<ClientState> state_sequence()
     {
         std::lock_guard lock(states_mutex);
@@ -66,6 +79,8 @@ struct ClientHarness {
         for (const auto& s : states) out.push_back(s.current);
         return out;
     }
+    // Juengster Wechsel in den gegebenen Zustand (samt cause/info), falls
+    // es einen gab.
     std::optional<ConnectionStateChange> last_change_to(ClientState state)
     {
         std::lock_guard lock(states_mutex);
@@ -74,6 +89,8 @@ struct ClientHarness {
         return std::nullopt;
     }
 
+    // Blockierender connect(), der Erfolg und Ready voraussetzt (sonst
+    // bricht der Test ab).
     Result<ConnectionInfo> connect_ready()
     {
         auto info = client->connect();
@@ -82,6 +99,7 @@ struct ClientHarness {
         return info;
     }
 
+    // Zeitspanne a -> b in Sekunden, fuer die Backoff-Messungen.
     static double seconds_between(Clock::time_point a, Clock::time_point b)
     {
         return std::chrono::duration<double>(b - a).count();
@@ -90,6 +108,10 @@ struct ClientHarness {
 
 }  // namespace
 
+// Reine Rechenpruefung der Backoff-Formel mit den Default-Werten (1 s Start,
+// 60 s Obergrenze, 300 s nach Auth-Fehler): Abstand 0 liefert den Startwert,
+// danach Verdopplung mit Deckelung; bei Auth-Fehlern gilt unabhaengig vom
+// bisherigen Abstand der feste Wert. Danach dasselbe mit geaenderten Grenzen.
 TEST_CASE("ReconnectPolicy::next_delay doubles up to max and keeps auth fixed")
 {
     ReconnectPolicy policy;
@@ -107,8 +129,19 @@ TEST_CASE("ReconnectPolicy::next_delay doubles up to max and keeps auth fixed")
     CHECK(policy.next_delay(5s, false) == 7s);
 }
 
-TEST_CASE("builder with transport factory skips TLS but still requires HMAC")
+// build() prueft die Konfiguration sofort, nicht erst connect(): ganz ohne
+// Credentials kommt ein Configuration-Fehler
+// MissingCredentials. Mit eigener Transport-Factory verlangt build() keine
+// TLS-Credentials, die HMAC-Credentials bleiben aber Pflicht: ohne sie
+// MissingCredentials, mit ihnen gelingt der Bau.
+TEST_CASE("builder validates credentials up front; a transport factory only waives TLS")
 {
+    // Baut/zerlegt nebenbei den IO-Thread des Clients (Data-Race-Gate unter TSan/ASan).
+    auto nothing = Client::builder(Endpoint{"127.0.0.1"}).build();
+    REQUIRE_FALSE(nothing.has_value());
+    CHECK(nothing.error().domain == ErrorDomain::Configuration);
+    CHECK(nothing.error().code == ErrorCode::MissingCredentials);
+
     FakeNetwork net;
     auto without_hmac = Client::builder(Endpoint{"fake"}).with_transport_factory(net.factory()).build();
     REQUIRE_FALSE(without_hmac.has_value());
@@ -121,6 +154,10 @@ TEST_CASE("builder with transport factory skips TLS but still requires HMAC")
     CHECK(with_hmac.has_value());
 }
 
+// Gutfall des Verbindungsaufbaus: connect() liefert die Geraetedaten aus dem
+// hello (ID, Firmware, kid, Protokollversion) nach genau einem Wahlversuch,
+// die Zustaende laufen Resolving -> FountainHandshaking -> Ready, und
+// disconnect() schliesst den Transport mit dem normalen Close-Code.
 TEST_CASE("client reaches Ready over the fake transport and reports the device")
 {
     ClientHarness h;
@@ -150,6 +187,8 @@ TEST_CASE("client reaches Ready over the fake transport and reports the device")
     CHECK(h.net.current_transport()->close_code()->first == transport::kCloseNormal);
 }
 
+// Ein zweites connect() bei bestehender Verbindung liefert dieselbe
+// ConnectionInfo, ohne einen weiteren Verbindungsversuch auszuloesen.
 TEST_CASE("connect() while Ready answers immediately without a second dial")
 {
     ClientHarness h;
@@ -160,12 +199,18 @@ TEST_CASE("connect() while Ready answers immediately without a second dial")
     CHECK(h.net.dial_count() == 1);
 }
 
+// Alle Dienste der Fassade gegen die echte Session: typisiertes Lesen fuellt
+// den Cache (Good), Schreiben uebernimmt den Readback in den Cache, ein
+// Zustandskommando und ein Raw-Request werden beantwortet. Zusaetzlich wird
+// an den beim Geraet angekommenen Frames geprueft, dass dp_write und command
+// signiert sind, dp_read dagegen nicht, und dass die Metriken mitzaehlen.
 TEST_CASE("reads, writes, commands and raw requests flow through the real session")
 {
     ClientHarness h;
     h.net.device_options.values["System_Uptime"] = 4242;
     h.connect_ready();
 
+    // Lesen, Schreiben, Kommando und Raw-Request nacheinander.
     auto uptime = h.client->datapoints().read(dp::System_Uptime);
     REQUIRE(uptime.has_value());
     CHECK(*uptime == 4242u);
@@ -197,11 +242,15 @@ TEST_CASE("reads, writes, commands and raw requests flow through the real sessio
     CHECK(command_off);
     CHECK(read_unsigned);
 
+    // Vier beantwortete Requests, keiner davon abgelaufen.
     const auto metrics = h.client->metrics();
     CHECK(metrics.completed >= 4);
     CHECK(metrics.timeouts == 0);
 }
 
+// Schlaegt schon der allererste Verbindungsversuch fehl (TCP refused), gibt
+// connect() den Fehler zurueck, der Client bleibt Disconnected mit dieser
+// Ursache und startet keinen automatischen Reconnect.
 TEST_CASE("first connection failure is reported and not retried")
 {
     ClientHarness h;
@@ -217,6 +266,11 @@ TEST_CASE("first connection failure is reported and not retried")
     CHECK(h.net.dial_count() == 1);        // kein Auto-Reconnect vor dem ersten Ready
 }
 
+// Verbindungsverlust nach Ready: der Client geht in Reconnecting (mit
+// Ursache), der gecachte Wert bleibt erhalten, wird aber Stale. Der erste
+// Wiederholversuch folgt nach ca. 1 s und scheitert, der naechste nach ca.
+// 2 s gelingt (Verdopplung). Nach dem neuen Ready liefert ein Read wieder
+// Qualitaet Good.
 TEST_CASE("peer close after Ready triggers exponential reconnect and marks the cache stale")
 {
     ClientHarness h;
@@ -240,6 +294,7 @@ TEST_CASE("peer close after Ready triggers exponential reconnect and marks the c
     REQUIRE(h.net.wait_dials(3, 6s));
     REQUIRE(eventually([&] { return h.client->ready(); }, 5s));
 
+    // Gemessene Abstaende: Verlust -> Versuch 2 und Versuch 2 -> Versuch 3.
     const auto dials = h.net.dial_times();
     const double first_gap = ClientHarness::seconds_between(dropped_at, dials[1]);
     const double second_gap = ClientHarness::seconds_between(dials[1], dials[2]);
@@ -253,6 +308,11 @@ TEST_CASE("peer close after Ready triggers exponential reconnect and marks the c
     CHECK(h.client->datapoints().cached(dp::System_Uptime)->quality == DataQuality::Good);
 }
 
+// Meldet sich beim Reconnect ein Geraet mit anderer ID als erwartet, wird
+// die Verbindung mit Close-Code 4004 (Auth) beendet und als Ursache ein
+// Authentication-Fehler gemeldet. Der naechste Versuch wartet dann den
+// festen authentication_delay (hier 2 s) ab; der dritte Versuch trifft
+// wieder das richtige Geraet und fuehrt zu Ready.
 TEST_CASE("authentication failure on reconnect uses the fixed authentication delay")
 {
     ClientHarness h;
@@ -283,6 +343,9 @@ TEST_CASE("authentication failure on reconnect uses the fixed authentication del
     CHECK(auth_gap < 2.8);
 }
 
+// Mit reconnect.enabled = false fuehrt ein Verbindungsverlust direkt nach
+// Disconnected (Ursache = Transportfehler), und auch nach Ablauf des
+// Startabstands gibt es keinen weiteren Wahlversuch.
 TEST_CASE("disabled reconnect leaves the client disconnected after a loss")
 {
     auto options = ClientHarness::quick_options();
@@ -301,6 +364,9 @@ TEST_CASE("disabled reconnect leaves the client disconnected after a loss")
     CHECK(h.net.dial_count() == 2);
 }
 
+// disconnect() waehrend der Backoff-Wartezeit bricht den geplanten Reconnect
+// ab: der Client ist Disconnected und waehlt auch nach Ablauf des Abstands
+// nicht erneut.
 TEST_CASE("disconnect during backoff cancels the pending reconnect")
 {
     ClientHarness h;
@@ -314,6 +380,9 @@ TEST_CASE("disconnect during backoff cancels the pending reconnect")
     CHECK(h.net.dial_count() == 1);
 }
 
+// Ein manuelles connect() waehrend der Backoff-Wartezeit verbindet sofort
+// (deutlich unter dem 1-s-Abstand) und ersetzt den Timer: insgesamt gibt es
+// genau zwei Wahlversuche, keinen dritten durch den alten Timer.
 TEST_CASE("manual connect during backoff replaces the timer")
 {
     ClientHarness h;
@@ -328,6 +397,10 @@ TEST_CASE("manual connect during backoff replaces the timer")
     CHECK(h.net.dial_count() == 2);
 }
 
+// Sendet das Geraet nach dem Verbindungsaufbau kein hello, laeuft der
+// Handshake-Timeout (hier 300 ms) ab: connect() meldet HandshakeFailed, der
+// Transport wird mit dem Protokollfehler-Code geschlossen, Endzustand
+// Disconnected.
 TEST_CASE("silent device runs into the handshake timeout")
 {
     auto options = ClientHarness::quick_options();
@@ -344,6 +417,9 @@ TEST_CASE("silent device runs into the handshake timeout")
     CHECK(h.client->state() == ClientState::Disconnected);
 }
 
+// Beantwortet das Geraet einen Request nicht, endet der Read nach dem
+// Default-Request-Timeout (hier 300 ms) mit RequestTimeout, die Metrik
+// zaehlt genau einen Timeout und die Verbindung bleibt Ready.
 TEST_CASE("unanswered requests time out with RequestTimeout")
 {
     auto options = ClientHarness::quick_options();
@@ -359,28 +435,17 @@ TEST_CASE("unanswered requests time out with RequestTimeout")
     CHECK(h.client->ready());   // ein Timeout killt die Session nicht
 }
 
-TEST_CASE("blocking API from the IO thread is refused instead of deadlocking")
-{
-    ClientHarness h;
-    h.connect_ready();
-
-    std::promise<Error> seen;
-    auto token = h.client->events().on_heartbeat([&](const Heartbeat&) {
-        auto result = h.client->datapoints().read(dp::System_Uptime);
-        if (!result) seen.set_value(result.error());
-    });
-    h.net.current_device()->push("heartbeat", {{"uptime_s", 10}, {"fw_version", "9.9.9"}, {"fault_active", false}});
-
-    auto future = seen.get_future();
-    REQUIRE(future.wait_for(3s) == std::future_status::ready);
-    CHECK(future.get().code == ErrorCode::InvalidState);
-}
-
+// Vom Geraet unaufgefordert gesendete Nachrichten werden verteilt: ein
+// dp_report landet im Cache (Quelle UnsolicitedReport, mit seq) und bei der
+// Datenpunkt-Subscription, device_alert und ota_status beim Event-Bus, und
+// ein unbekannter Nachrichtentyp beim on_unknown_message-Handler, ohne dass
+// die Verbindung darunter leidet.
 TEST_CASE("unsolicited reports and events reach cache, subscriptions and the event bus")
 {
     ClientHarness h;
     h.connect_ready();
 
+    // Je ein Promise pro erwartetem Callback.
     std::promise<float> pressure_seen;
     auto sub = h.client->datapoints().subscribe(dp::Fon_Current_Pressure, [&](const DatapointChange<float>& c) {
         pressure_seen.set_value(c.value);
@@ -393,6 +458,8 @@ TEST_CASE("unsolicited reports and events reach cache, subscriptions and the eve
     auto unknown_token = h.client->events().on_unknown_message(
         [&](std::string_view type, const json&) { unknown_seen.set_value(std::string(type)); });
 
+    // Geraet sendet vier unaufgeforderte Nachrichten, die letzte als roher
+    // Frame mit einem Typ, den der Client nicht kennt.
     auto device = h.net.current_device();
     device->push("dp_report", {{"seq", 5}, {"dp", {{"Fon_Current_Pressure", 2.75}}}});
     device->push("device_alert", {{"code", "overpressure"}, {"severity", "warn"},
@@ -423,6 +490,10 @@ TEST_CASE("unsolicited reports and events reach cache, subscriptions and the eve
     CHECK(h.client->ready());
 }
 
+// Der Poller wird vom Client getaktet: der zyklische Punkt (200 ms) wird
+// mehrfach gelesen, der once()-Punkt genau einmal. Nach einem Reconnect
+// (neues Geraet) wird der once()-Punkt genau einmal neu gelesen und das
+// zyklische Polling laeuft weiter.
 TEST_CASE("poller runs on the client tick and re-reads once-points after a reconnect")
 {
     ClientHarness h;
@@ -433,6 +504,8 @@ TEST_CASE("poller runs on the client tick and re-reads once-points after a recon
     h.client->polling().every(200ms, dp::Fon_Current_Pressure);
     h.client->polling().start();
 
+    // Zaehlt, wie oft der Datenpunkt in den dp_read-Frames vorkam, die bei
+    // diesem Geraet angekommen sind.
     auto count_reads = [&](std::shared_ptr<FakeDevice> device, const char* name) {
         std::size_t n = 0;
         for (const auto& f : device->received()) {
@@ -447,6 +520,7 @@ TEST_CASE("poller runs on the client tick and re-reads once-points after a recon
     CHECK(count_reads(first, "Device_Serial_Number") == 1);
     CHECK(h.client->polling().stats().requests >= 3);
 
+    // Verbindungsverlust; nach dem Reconnect zaehlt nur das zweite Geraet.
     h.net.transport(0)->drop();
     REQUIRE(h.net.wait_transports(2, 5s));
     REQUIRE(eventually([&] { return h.client->ready(); }, 5s));
@@ -457,6 +531,9 @@ TEST_CASE("poller runs on the client tick and re-reads once-points after a recon
     h.client->polling().stop();
 }
 
+// Lehnt das Geraet einen dp_write ab (status "rejected"), ist das kein
+// Fehler des Aufrufs: write() liefert ein Ergebnis mit applied() == false
+// und dem Ablehnungsgrund pro Datenpunkt.
 TEST_CASE("rejected writes come back as results, not errors, through the client")
 {
     ClientHarness h;
@@ -471,6 +548,9 @@ TEST_CASE("rejected writes come back as results, not errors, through the client"
     CHECK(written->errors[0].reason == "out_of_range");
 }
 
+// Wird ein verbundener Client ohne vorheriges disconnect() zerstoert, muss
+// der Destruktor ohne Haenger zurueckkehren und den Transport mit dem
+// normalen Close-Code geschlossen haben.
 TEST_CASE("client destructor shuts down a connected client cleanly")
 {
     FakeNetwork net;
@@ -488,4 +568,27 @@ TEST_CASE("client destructor shuts down a connected client cleanly")
     REQUIRE(transport);
     CHECK_FALSE(transport->is_open());
     CHECK(transport->close_code()->first == transport::kCloseNormal);
+}
+
+// Regression: Nach einem ausdruecklichen disconnect() beginnt eine neue
+// Sitzung. Scheitert der naechste connect(), ist das wieder ein
+// Erstverbindungsfehler: er wird gemeldet und NICHT automatisch wiederholt.
+// Frueher blieb das Merkmal "war schon einmal Ready" stehen und der Client
+// ging in Reconnecting. Erwartet: Fehler als Ergebnis, Zustand Disconnected.
+TEST_CASE("a failed connect after disconnect() is reported and not retried")
+{
+    ClientHarness h;
+    h.connect_ready();
+    REQUIRE(h.client->disconnect().has_value());
+
+    h.net.script.push_back(make_error(ErrorDomain::Tcp, ErrorCode::ConnectFailed, "refused"));
+    auto again = h.client->connect();
+    REQUIRE_FALSE(again.has_value());
+    CHECK(again.error().code == ErrorCode::ConnectFailed);
+    CHECK(h.client->state() == ClientState::Disconnected);
+
+    // Auch nach dem kuerzesten Backoff (1 s) kommt kein neuer Versuch.
+    std::this_thread::sleep_for(1500ms);
+    CHECK(h.client->state() == ClientState::Disconnected);
+    CHECK(h.net.dial_count() == 2);
 }

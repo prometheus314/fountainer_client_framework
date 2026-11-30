@@ -1,4 +1,6 @@
-// Copyright (c) 2026 Melowsyne Unipessoal Lda, All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Melowsyne Unipessoal Lda
+// Author: Sascha G. Eurich <se@melowsyne.com>
 //
 // Laufzeitoptionen des Clients (Konzept §8/§21).
 #pragma once
@@ -10,6 +12,10 @@
 
 namespace fountainer {
 
+// Automatischer Wiederaufbau nach einem Verbindungsverlust (greift erst
+// nach einem erfolgreichen connect()). Exponentieller Backoff von
+// initial_delay bis max_delay; mit jitter kommt bei Abstaenden ueber 1 s
+// zufaellig bis zu einem Viertel dazu.
 struct ReconnectPolicy {
     bool enabled = true;
     std::chrono::seconds initial_delay{1};
@@ -31,17 +37,25 @@ struct ReconnectPolicy {
     }
 };
 
+// Alle Zeit- und Lastparameter eines Clients; ueber Client::options() oder
+// Builder::with_options() gesetzt.
 struct ClientOptions {
+    // Zeitlimit des WssTransport je Aufbauphase (DNS, TCP, TLS, WebSocket-
+    // Handshake) — nicht fuer den gesamten Verbindungsaufbau.
     std::chrono::seconds connect_timeout{10};
 
     // WS-Transport-Keepalive (Half-Open-Erkennung); der Fountain-Keepalive
     // gegen das 300-s-Geraete-Idle-Timeout ist Sache des Pollers.
     std::chrono::seconds transport_idle_timeout{60};
 
+    // Frist fuer den Fountain-Handshake (hello bis Session-Proof) ab
+    // geoeffnetem Transport.
     std::chrono::milliseconds handshake_timeout{15000};
+    // Antwortfrist fuer Requests ohne eigenes RequestSpec::timeout.
     std::chrono::milliseconds default_request_timeout{10000};
 
     ReconnectPolicy reconnect{};
+    // Sende-Budget des Dispatchers (unterhalb der Firmwaregrenze halten).
     protocol::RateBudget rate_budget{};
 
     // Schaltet wd_fault/link_fault im DiagnosticsService frei (§15.2).

@@ -15,7 +15,6 @@ add_executable(
     test_controller_session.cpp
     test_manager_poller.cpp
     test_logs_commands.cpp
-    test_api_review.cpp
     test_client_reconnect.cpp
     test_restore_guard.cpp
     test_security.cpp
@@ -25,6 +24,7 @@ add_executable(
     test_codec_edge.cpp
     test_session_errors.cpp
     test_catalog.cpp
+    test_client_api.cpp
     test_core_api.cpp
     test_datapoint_api.cpp
     test_wss_transport.cpp
