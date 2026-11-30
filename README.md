@@ -1,71 +1,71 @@
 # fountainer_client_framework
 
-C++23-Bibliothek für den Zugriff auf Fountainer-Geräte (ESP32-S3) über den
-lokalen Wartungsport: WSS mit mTLS auf Port 4443, HMAC-Handshake, typsichere
-Datenpunkte, Kommandos, Logs und Geräteereignisse. Dazu gehören das
-Kommandozeilenwerkzeug `fountainer-cli` und Beispiele.
+C++23 library for accessing Fountainer devices (ESP32-S3) through the local
+maintenance port: WSS with mTLS on port 4443, HMAC handshake, type-safe
+datapoints, commands, logs and device events. It comes with the command-line
+tool `fountainer-cli` and examples.
 
-## Voraussetzungen
+## Requirements
 
 - Linux, GCC ≥ 14 (C++23), CMake ≥ 3.20, Ninja
-- Boost (System, Asio, Beast), OpenSSL ≥ 3, nlohmann-json 3, Catch2 v3 (nur Tests)
+- Boost (System, Asio, Beast), OpenSSL ≥ 3, nlohmann-json 3, Catch2 v3 (tests only)
 
 ```bash
 sudo apt install g++ cmake ninja-build libboost-system-dev libssl-dev \
                  nlohmann-json3-dev catch2
 ```
 
-## Bauen
+## Building
 
 ```bash
-bash build.sh               # Debug-Build, Unit-Tests laufen mit
-bash build.sh --release     # Release-Build
-bash build.sh --no-tests    # nur kompilieren
+bash build.sh               # debug build, runs the unit tests
+bash build.sh --release     # release build
+bash build.sh --no-tests    # compile only
 ```
 
-`build.sh` baut außerhalb des Quellbaums nach
-`~/.cache/fountainer_build/client_framework` (anderes Ziel:
-`FOUNTAINER_BUILD_DIR=/pfad`). Ohne Skript:
+`build.sh` builds out of tree into
+`~/.cache/fountainer_build/client_framework` (different target:
+`FOUNTAINER_BUILD_DIR=/path`). Without the script:
 
 ```bash
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ```
 
-Ergebnis: `libfountainer_core.a`, `libfountainer_client.a`, `fountainer-cli`
-und die Beispiele `example_*`.
+Result: `libfountainer_core.a`, `libfountainer_client.a`, `fountainer-cli`
+and the examples `example_*`.
 
-## Installieren
+## Installing
 
 ```bash
-sudo cmake --install build                        # nach /usr/local
-cmake --install build --prefix "$HOME/.local"     # ohne root
+sudo cmake --install build                        # to /usr/local
+cmake --install build --prefix "$HOME/.local"     # without root
 ```
 
-Installiert werden die beiden Bibliotheken, die Header (`include/fountainer/`),
-`fountainer-cli` und das CMake-Paket `fountainer`.
+This installs the two libraries, the headers (`include/fountainer/`),
+`fountainer-cli` and the CMake package `fountainer`.
 
-## Im eigenen Projekt verwenden
+## Using it in your own project
 
-Nach der Installation (bei eigenem Präfix `-DCMAKE_PREFIX_PATH=<präfix>`):
+After installation (with a custom prefix: `-DCMAKE_PREFIX_PATH=<prefix>`):
 
 ```cmake
 find_package(fountainer REQUIRED)
 target_link_libraries(my_app PRIVATE fountainer::client)
 ```
 
-Oder ohne Installation als Unterverzeichnis:
+Or without installation, as a subdirectory:
 
 ```cmake
 add_subdirectory(fountainer_client_framework fountainer EXCLUDE_FROM_ALL)
 target_link_libraries(my_app PRIVATE fountainer::client)
 ```
 
-## Kurzanleitung
+## Quick start
 
-Für eine Verbindung braucht man die IP des Geräts, das CA-Zertifikat, ein
-Client-Zertifikat mit Schlüssel und den HMAC-Schlüssel des Geräts.
-Zertifikate und Schlüssel gehören nie ins Repository (siehe `certs/README.md`).
+A connection needs the device's IP address, the CA certificate, a client
+certificate with its key and the device's HMAC key. Certificates and keys
+never belong in the repository (see `certs/README.md`).
 
 ```cpp
 #include <iostream>
@@ -78,8 +78,8 @@ using namespace std::chrono_literals;
 
 int main()
 {
-    // 1. Client bauen: Adresse, TLS-Dateien, HMAC-Schlüssel.
-    auto built = Client::builder(Endpoint{"192.0.2.10"})   // Port 4443, /ws
+    // 1. Build the client: address, TLS files, HMAC key.
+    auto built = Client::builder(Endpoint{"192.0.2.10"})   // port 4443, /ws
         .with_tls(TlsCredentials::mutual_tls("ca.pem", "client.crt", "client.key",
             EndpointIdentityPolicy::VerifyCertificateChainOnly))
         .with_hmac(*HmacCredentials::from_file("1", "device.hmac"))
@@ -87,20 +87,20 @@ int main()
     if (!built) { std::cerr << built.error().to_string() << '\n'; return 1; }
     Client client = std::move(*built);
 
-    // 2. Verbinden: Erfolg heißt, das Gerät ist angemeldet und bereit.
+    // 2. Connect: success means the device is authenticated and ready.
     auto info = client.connect();
     if (!info) { std::cerr << info.error().to_string() << '\n'; return 1; }
     std::cout << info->device_id << " fw " << info->firmware_version << '\n';
 
-    // 3. Lesen: typisiert, hier Result<float>.
+    // 3. Read: typed, here Result<float>.
     if (auto p = client.datapoints().read(dp::Fon_Current_Pressure))
-        std::cout << "Druck: " << *p << " bar\n";
+        std::cout << "pressure: " << *p << " bar\n";
 
-    // 4. Schreiben: eine Ablehnung des Geräts ist ein Ergebnis, kein Fehler.
+    // 4. Write: a rejection by the device is a result, not an error.
     auto written = client.datapoints().write(dp::Fon_Event_Label, std::uint8_t{7});
-    if (written && !written->applied()) std::cerr << "abgelehnt\n";
+    if (written && !written->applied()) std::cerr << "rejected\n";
 
-    // 5. Regelmäßig abfragen und auf Änderungen reagieren.
+    // 5. Poll regularly and react to changes.
     auto subscription = client.datapoints().subscribe(
         dp::Fon_Current_Pressure,
         [](const DatapointChange<float>& change) {
@@ -110,27 +110,27 @@ int main()
     client.polling().start();
     std::this_thread::sleep_for(10s);
 
-    // 6. Trennen.
+    // 6. Disconnect.
     (void)client.disconnect();
 }
 ```
 
-Das Wichtigste:
+The essentials:
 
-- Jeder Aufruf liefert `Result<T>`: entweder den Wert oder einen `Error` mit
-  `to_string()`. Es werden keine Exceptions geworfen.
-- `read()` fragt das Gerät, `cached()` liefert den zuletzt bekannten Wert.
-- Ein Schreibzugriff auf einen Nur-Lese-Datenpunkt übersetzt nicht.
-- Alle Datenpunkte stehen typisiert unter `dp::<Name>` bereit.
-- Weitere Dienste: `client.commands()`, `client.logs()`,
+- Every call returns `Result<T>`: either the value or an `Error` with
+  `to_string()`. No exceptions are thrown.
+- `read()` queries the device, `cached()` returns the last known value.
+- Writing to a read-only datapoint does not compile.
+- All datapoints are available, typed, as `dp::<Name>`.
+- Further services: `client.commands()`, `client.logs()`,
   `client.maintenance()`, `client.events()`.
-- Das Gerät erlaubt nur einen lokalen Client gleichzeitig.
+- The device allows only one local client at a time.
 
-Vollständige Programme stehen in `examples/`.
+Complete programs are in `examples/`.
 
-## Kommandozeile
+## Command line
 
-`fountainer-cli` liest die Verbindungsdaten aus einer JSON-Datei (Vorlage:
+`fountainer-cli` reads the connection settings from a JSON file (template:
 `config/client.json`):
 
 ```bash
@@ -145,13 +145,13 @@ fountainer-cli config/client.json command set_state Off
 
 ## Tests
 
-Die Unit-Tests brauchen weder Netz noch Gerät und laufen bei jedem Build mit.
-Von Hand: `ctest --test-dir <build> --output-on-failure`. Der Test gegen ein
-echtes Testgerät läuft nie automatisch: `bash build.sh --hw <config.json>`.
+The unit tests need neither network nor device and run with every build.
+By hand: `ctest --test-dir <build> --output-on-failure`. The test against a
+real test device never runs automatically: `bash build.sh --hw <config.json>`.
 
-Architektur, Testdetails und Erweiterungshinweise: `docs/entwicklung.md`.
+Architecture, test details and extension notes: `docs/development.md`.
 
-## Lizenz
+## License
 
-Apache License 2.0, siehe [LICENSE](LICENSE) und [NOTICE](NOTICE). Die
-Software wird ohne Gewährleistung bereitgestellt.
+Apache License 2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE). The
+software is provided without warranty.

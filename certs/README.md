@@ -1,26 +1,26 @@
 # certs/
 
-In diesem Ordner liegen **keine** Zertifikate oder Schlüssel (`.gitignore`
-schließt alles außer dieser Datei aus). Im Docker-Betrieb wird die PKI
-read-only nach `/certs` gemountet (Quellpfad siehe `docker-compose.yml`),
-die HMAC-Schlüssel der Geräte nach `/secrets`:
+This folder contains **no** certificates or keys (`.gitignore` excludes
+everything except this file). When running in Docker, the PKI is mounted
+read-only at `/certs` (source path: see `docker-compose.yml`) and the
+devices' HMAC keys at `/secrets`:
 
 ```
-/certs/root/certs/ca.crt.pem            Root-CA (Prüfung des Gerätezertifikats)
-/certs/clients/<identitaet>.crt         Client-Zertifikat dieses Werkzeugs
-/certs/clients/<identitaet>.key         privater Schlüssel (Mode 0600)
-/secrets/<geraet>.hmac                  HMAC-Schlüssel, 64 Hex-Zeichen (Mode 0600)
+/certs/root/certs/ca.crt.pem            root CA (verifies the device certificate)
+/certs/clients/<identity>.crt           client certificate of this tool
+/certs/clients/<identity>.key           private key (mode 0600)
+/secrets/<device>.hmac                  HMAC key, 64 hex characters (mode 0600)
 ```
 
-Für eine native Installation bietet sich an:
+For a native installation, a suitable layout is:
 
 ```
 /etc/fountainer/certs/root_ca.crt
 /etc/fountainer/certs/client.crt
-/etc/fountainer/private/client.key      (Owner fountainer, Mode 0600)
+/etc/fountainer/private/client.key      (owner fountainer, mode 0600)
 ```
 
-Regeln: Schlüssel niemals in Git, Logs oder das Binary; die Konfiguration
-enthält nur Dateipfade. Zertifikatsrotation erfolgt durch Dateitausch und
-Neustart, ohne Neukompilierung. Verschlüsselte private Schlüssel werden
-nicht unterstützt (keine interaktive Passphrase-Abfrage).
+Rules: keys never go into Git, logs or the binary; the configuration
+contains file paths only. Certificates are rotated by replacing the files
+and restarting, without recompiling. Encrypted private keys are not
+supported (no interactive passphrase prompt).

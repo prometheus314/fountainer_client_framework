@@ -2,85 +2,85 @@
 // Copyright (c) 2026 Melowsyne Unipessoal Lda
 // Author: Sascha G. Eurich <se@melowsyne.com>
 //
-// Architekturmodell (Structurizr DSL, C4) des fountainer_client_framework:
-// Systemkontext, Container und Komponenten der Bibliothek. Aus dem Code
-// abgeleitet (include/fountainer, src, apps, examples, tools).
-workspace "fountainer_client_framework" "C++23-Framework fuer den lokalen Fountain-Protokollzugriff auf Fountainer-Geraete." {
+// Architecture model (Structurizr DSL, C4) of the fountainer_client_framework:
+// system context, containers and components of the library. Derived from the
+// code (include/fountainer, src, apps, examples, tools).
+workspace "fountainer_client_framework" "C++23 framework for local Fountain protocol access to Fountainer devices." {
 
     model {
-        user = person "Anwender / Werkzeug" "Techniker, Entwickler oder ein Programm (CLI, GUI, Backend-Dienst), das ein Geraet liest, konfiguriert oder steuert."
+        user = person "User / tool" "Technician, developer or a program (CLI, GUI, backend service) that reads, configures or controls a device."
 
-        device = softwareSystem "Fountainer-Geraet" "ESP32-S3 mit Fountainer-Firmware; lokaler Wartungsport (WSS, Port 4443, Pfad /ws, mTLS, Subprotocol fountain), Rolle Fountain-DEVICE." "Hardware"
-        server = softwareSystem "Fountainer-Server" "Cloud-Backend; Gegenstelle des Geraets im Normalbetrieb und Referenzimplementierung des Protokolls (fountain_proto)." "Extern"
+        device = softwareSystem "Fountainer device" "ESP32-S3 running the Fountainer firmware; local maintenance port (WSS, port 4443, path /ws, mTLS, subprotocol fountain), Fountain DEVICE role." "Hardware"
+        server = softwareSystem "Fountainer-Server" "Cloud backend; the device's peer in normal operation and reference implementation of the protocol (fountain_proto)." "External"
 
-        framework = softwareSystem "Framework-basierte Anwendung" "fountainer_client_framework und darauf aufbauende Programme; spielt die Fountain-CONTROLLER-Rolle." {
-            library = container "fountainer-Bibliothek" "fountainer_core (asio-frei: Protokoll, Datenpunkte, Dienste) + fountainer_client (Beast-WSS-Transport, Client-Fassade, IO-Thread)." "C++23, statische Bibliotheken" {
-                facade = component "Client-Fassade" "Client, Client::Builder, RawProtocol: Lebenszyklus, Reconnect-Backoff, IO-Thread, synchrone/asynchrone API." "client.hpp"
-                services = component "Domaenendienste" "CommandService, LogService, MaintenanceService/Diagnostics, EventBus." "commands.hpp, logs.hpp, maintenance.hpp, events.hpp"
-                datapoints = component "Datenpunkte" "Generierter Katalog, Codec, DatapointManager (Cache, Staging, Subscriptions), DatapointPoller, Constraints, RestoreGuard." "datapoints/"
-                protocol = component "Protokoll" "ControllerSession (Handshake, Proof, Signatur, Anti-Replay), RequestDispatcher (Prioritaeten, Rate-Budget, Deadlines), Envelope, META-Tabelle." "protocol/"
-                security = component "Sicherheit" "TLS-Credentials, HMAC-Schluessel, CredentialProvider, Sperre waehrend der Verbindung." "security.hpp"
-                transport = component "Transport" "ITextTransport/Dialer-Abstraktion und WssTransport (Boost.Beast + OpenSSL)." "transport/"
-                config = component "Konfiguration" "JSON-Konfiguration laden und validieren (fuer CLI und Werkzeuge)." "config.hpp"
-                logging = component "Logging" "Kategorie-Logger mit Level-Filter und austauschbarem Sink." "logging/"
+        framework = softwareSystem "Framework-based application" "fountainer_client_framework and the programs built on it; plays the Fountain CONTROLLER role." {
+            library = container "fountainer library" "fountainer_core (asio-free: protocol, datapoints, services) + fountainer_client (Beast WSS transport, client facade, IO thread)." "C++23, static libraries" {
+                facade = component "Client facade" "Client, Client::Builder, RawProtocol: lifecycle, reconnect backoff, IO thread, synchronous/asynchronous API." "client.hpp"
+                services = component "Domain services" "CommandService, LogService, MaintenanceService/Diagnostics, EventBus." "commands.hpp, logs.hpp, maintenance.hpp, events.hpp"
+                datapoints = component "Datapoints" "Generated catalog, codec, DatapointManager (cache, staging, subscriptions), DatapointPoller, constraints, RestoreGuard." "datapoints/"
+                protocol = component "Protocol" "ControllerSession (handshake, proof, signature, anti-replay), RequestDispatcher (priorities, rate budget, deadlines), envelope, META table." "protocol/"
+                security = component "Security" "TLS credentials, HMAC keys, CredentialProvider, lock while connected." "security.hpp"
+                transport = component "Transport" "ITextTransport/dialer abstraction and WssTransport (Boost.Beast + OpenSSL)." "transport/"
+                config = component "Configuration" "Loads and validates the JSON configuration (for the CLI and tools)." "config.hpp"
+                logging = component "Logging" "Category logger with level filter and replaceable sink." "logging/"
             }
-            cli = container "fountainer-cli" "Kommandozeilenwerkzeug: info, read, write, watch, logs, command, raw, script." "C++23"
-            examples = container "Beispiele" "simple_client, polling_client, config_editor und das Lehrbeispiel example_class." "C++23"
-            tools = container "Python-Tools" "generate_datapoints.py (Katalog aus dp_list.def), fake_device.py (emuliertes Geraet), integration_test.sh, fuzz_maintenance.py." "Python 3, Bash"
+            cli = container "fountainer-cli" "Command-line tool: info, read, write, watch, logs, command, raw, script." "C++23"
+            examples = container "Examples" "simple_client, polling_client, config_editor and the tutorial example example_class." "C++23"
+            tools = container "Python tools" "generate_datapoints.py (catalog from dp_list.def), fake_device.py (emulated device), integration_test.sh, fuzz_maintenance.py." "Python 3, Bash"
         }
 
-        # Systemkontext
-        user -> framework "liest, konfiguriert und steuert Geraete mit"
+        # System context
+        user -> framework "reads, configures and controls devices with"
         framework -> device "Fountain v2.2 (dp_read, dp_write, command, log_*)" "WSS + mTLS, Port 4443"
-        device -> server "Normalbetrieb: Fountain-Protokoll zur Cloud" "WSS"
-        framework -> server "spiegelt Protokoll und HMAC-Auth (Golden Vector); Tools nutzen fountain_proto"
+        device -> server "Normal operation: Fountain protocol to the cloud" "WSS"
+        framework -> server "mirrors protocol and HMAC auth (golden vector); tools use fountain_proto"
 
         # Container
-        user -> cli "bedient"
-        user -> examples "liest / startet"
-        cli -> library "nutzt Public API"
-        examples -> library "nutzt Public API"
-        tools -> library "erzeugt datapoints/generated.hpp"
-        tools -> cli "Integrationstest gegen fake_device.py"
-        tools -> server "importiert fountain_proto"
+        user -> cli "operates"
+        user -> examples "reads / runs"
+        cli -> library "uses public API"
+        examples -> library "uses public API"
+        tools -> library "generates datapoints/generated.hpp"
+        tools -> cli "integration test against fake_device.py"
+        tools -> server "imports fountain_proto"
         library -> device "Fountain v2.2" "WSS + mTLS"
 
-        # Komponenten
-        cli -> config "laedt Konfiguration"
-        cli -> facade "verbindet, liest, schreibt"
-        examples -> facade "verbindet, liest, schreibt"
-        facade -> services "stellt bereit"
-        facade -> datapoints "stellt bereit, treibt Poller"
-        facade -> protocol "eine Session pro Verbindung"
-        facade -> transport "oeffnet Verbindungen (DialerFactory)"
-        facade -> security "prueft und sperrt"
+        # Components
+        cli -> config "loads configuration"
+        cli -> facade "connects, reads, writes"
+        examples -> facade "connects, reads, writes"
+        facade -> services "provides"
+        facade -> datapoints "provides, drives poller"
+        facade -> protocol "one session per connection"
+        facade -> transport "opens connections (DialerFactory)"
+        facade -> security "validates and locks"
         services -> datapoints "Log_Command, Network_Save"
         services -> protocol "command, log_read"
         datapoints -> protocol "dp_read, dp_write"
-        protocol -> security "Schluessel ueber CredentialProvider"
-        protocol -> logging "Warnungen"
-        transport -> security "TLS-Kontext"
-        transport -> logging "Verbindungsereignisse"
-        transport -> device "Textframes" "WSS + mTLS"
+        protocol -> security "keys via CredentialProvider"
+        protocol -> logging "warnings"
+        transport -> security "TLS context"
+        transport -> logging "connection events"
+        transport -> device "text frames" "WSS + mTLS"
     }
 
     views {
-        systemContext framework "Systemkontext" {
+        systemContext framework "SystemContext" {
             include *
             autolayout lr
-            description "Wer nutzt das Framework und mit welchen Systemen spricht es."
+            description "Who uses the framework and which systems it talks to."
         }
 
         container framework "Container" {
             include *
             autolayout lr
-            description "Bibliothek, Programme und Werkzeuge des Repositories."
+            description "Library, programs and tools of the repository."
         }
 
-        component library "Komponenten" {
+        component library "Components" {
             include *
             autolayout lr
-            description "Bausteine der fountainer-Bibliothek und ihre Abhaengigkeiten."
+            description "Building blocks of the fountainer library and their dependencies."
         }
 
         styles {
@@ -101,11 +101,11 @@ workspace "fountainer_client_framework" "C++23-Framework fuer den lokalen Founta
                 background #85bbf0
                 color #000000
             }
-            element "Extern" {
+            element "External" {
                 background #999999
                 color #ffffff
             }
-            element "Datenbank" {
+            element "Database" {
                 shape Cylinder
             }
             element "Hardware" {

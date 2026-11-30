@@ -1,7 +1,7 @@
 # docs/
 
-| Pfad | Inhalt |
+| Path | Contents |
 |---|---|
-| `entwicklung.md` | Entwicklerhinweise: Architektur, Tests, typische Erweiterungen |
-| `architecture/` | C4-Diagramme (Structurizr DSL, Mermaid, SVG) |
-| `design/api_concept_client.md` | API-Konzept; Code-Kommentare verweisen darauf als „Konzept §n“ |
+| `development.md` | Developer notes: architecture, tests, typical extensions |
+| `architecture/` | C4 architecture model (Structurizr DSL); rendered in `development.md` |
+| `design/api_concept_client.md` | API concept; code comments refer to it as "concept §n" |
