@@ -2,8 +2,8 @@
 // Copyright (c) 2026 Melowsyne Unipessoal Lda
 // Author: Sascha G. Eurich <se@melowsyne.com>
 //
-// Implementierung der Client-Fassade: IO-Thread, Verbindungsaufbau,
-// Reconnect-Backoff, Service-Verdrahtung, Builder.
+// Implementation of the client facade: IO thread, connection setup,
+// reconnect backoff, service wiring, builder.
 #include "fountainer/client.hpp"
 
 #include <atomic>
@@ -32,21 +32,16 @@ namespace asio = boost::asio;
 
 namespace {
 
-// Logger-Kategorie fuer alle Meldungen dieser Datei.
 constexpr const char* kLogCat = "CLIENT";
 
-// Treibt Session-Deadlines und Poller; 100 ms ist fein genug fuer 250-ms-
-// Realtime-Polling und grob genug, um im Leerlauf nicht aufzufallen.
+// Drives session deadlines and the poller; 100 ms is fine enough for 250 ms
+// realtime polling and coarse enough to go unnoticed when idle.
 constexpr std::chrono::milliseconds kTickInterval{100};
 
 }  // namespace
 
-// ---------------------------------------------------------------------------
-// RawProtocol
-// ---------------------------------------------------------------------------
+// --- RawProtocol ---
 
-// Uebernimmt die drei Bruecken zum IO-Thread, die Impl::wire_services()
-// baut. Vorher ist das Objekt ungebunden (leere std::function).
 void RawProtocol::bind(SubmitFn submit, SendFn send, BlockingRunner runner)
 {
     submit_ = std::move(submit);
@@ -54,13 +49,10 @@ void RawProtocol::bind(SubmitFn submit, SendFn send, BlockingRunner runner)
     runner_ = std::move(runner);
 }
 
-// Reicht die Nachricht an die Send-Bruecke weiter; diese postet auf den
-// IO-Thread und verwirft die Nachricht still, wenn keine Session besteht.
-// Ungebunden oder mit unbekanntem Typ wird nur gewarnt und verworfen.
 void RawProtocol::send(std::string type, nlohmann::json body)
 {
-    // Ungebunden oder unbekannter Typ: verwerfen. Ein unbekannter Typ liesse
-    // sonst build_message() auf dem IO-Thread werfen (std::terminate).
+    // An unknown type would otherwise make build_message() throw on the IO
+    // thread (std::terminate).
     if (!send_) {
         log::warn(kLogCat, "raw send dropped: not bound to a client");
         return;
@@ -72,13 +64,11 @@ void RawProtocol::send(std::string type, nlohmann::json body)
     send_(std::move(type), std::move(body));
 }
 
-// Reine Weiterleitung an die Submit-Bruecke (postet auf den IO-Thread und
-// uebergibt dort an den Dispatcher der Session).
 void RawProtocol::async_request(protocol::RequestSpec spec,
                                 protocol::ResponseHandler handler)
 {
-    // Ohne bind() gibt es keine Session: Fehler ueber den Handler statt
-    // std::bad_function_call.
+    // Without bind() there is no session: report an error via the handler
+    // instead of std::bad_function_call.
     if (!submit_) {
         if (handler) {
             handler(fail(make_error(ErrorDomain::Internal, ErrorCode::InvalidState,
@@ -89,9 +79,6 @@ void RawProtocol::async_request(protocol::RequestSpec spec,
     submit_(std::move(spec), std::move(handler));
 }
 
-// Blockierende Variante ueber detail::sync_wait: der Runner startet den
-// Request auf dem IO-Thread, der Aufrufer wartet auf die Completion. Ohne
-// bind() oder vom IO-Thread aus liefert sync_wait/der Runner einen Fehler.
 Result<nlohmann::json> RawProtocol::request(protocol::RequestSpec spec)
 {
     return detail::sync_wait<nlohmann::json>(
@@ -102,15 +89,13 @@ Result<nlohmann::json> RawProtocol::request(protocol::RequestSpec spec)
         });
 }
 
-// ---------------------------------------------------------------------------
-// Client::Impl
-// ---------------------------------------------------------------------------
+// --- Client::Impl ---
 
-// Gesamter Zustand des Clients hinter dem Pimpl. Besitzt den io_context und
-// den einen IO-Thread; Transport, Session, Timer und die Completion-Listen
-// werden ausschliesslich dort angefasst. Von fremden Threads lesbar sind nur
-// state (atomar) und info (unter info_mutex). Die Lambdas halten this roh —
-// Impl liegt auf dem Heap und bleibt beim Move des Clients an seiner Adresse.
+// Owns the io_context and the single IO thread; transport, session, timer
+// and the completion lists are touched exclusively there (all methods
+// except shutdown() run on the IO thread). Only state (atomic) and info
+// (under info_mutex) are readable from other threads. The lambdas hold
+// this raw — Impl keeps its address when the client is moved.
 struct Client::Impl {
     Endpoint endpoint;
     ClientOptions options{};
@@ -122,9 +107,9 @@ struct Client::Impl {
     std::thread io_thread;
     std::thread::id io_thread_id;
 
-    transport::DialerFactory transport_factory;           // leer = WssTransport
-    transport::TransportPtr transport;                    // offene Verbindung
-    std::shared_ptr<transport::ITransportDialer> dialer;  // laufender Versuch
+    transport::DialerFactory transport_factory;           // empty: WssTransport
+    transport::TransportPtr transport;                    // open connection
+    std::shared_ptr<transport::ITransportDialer> dialer;  // attempt in progress
     std::unique_ptr<protocol::ControllerSession> session;
     asio::steady_timer tick_timer;
     asio::steady_timer reconnect_timer;
@@ -133,12 +118,12 @@ struct Client::Impl {
     mutable std::mutex info_mutex;
     std::optional<ConnectionInfo> info;
 
-    std::vector<ConnectCompletion> connect_completions;    // nur IO-Thread
-    std::vector<std::function<void()>> disconnect_waiters;  // nur IO-Thread
+    std::vector<ConnectCompletion> connect_completions;    // IO thread only
+    std::vector<std::function<void()>> disconnect_waiters;  // IO thread only
     std::chrono::seconds current_backoff{0};
     bool user_disconnect = false;
-    bool was_ready = false;               // Reconnect nur nach erstem Ready
-    std::optional<Error> session_failure; // letzte Handshake-/Auth-Ursache
+    bool was_ready = false;               // reconnect only after first Ready
+    std::optional<Error> session_failure; // last handshake/auth cause
     std::mt19937 rng{std::random_device{}()};
 
     DatapointManager datapoints;
@@ -149,9 +134,8 @@ struct Client::Impl {
     EventBus events;
     RawProtocol raw;
 
-    // Startet den IO-Thread sofort (der work_guard haelt io.run() auch ohne
-    // Arbeit am Laufen) und wartet per Promise auf dessen Thread-ID, damit
-    // die "bin ich der IO-Thread?"-Pruefungen ab dem ersten Aufruf stimmen.
+    // Waits for the thread ID via a promise so the "am I the IO thread?"
+    // checks are correct from the first call on.
     explicit Impl(Endpoint ep)
         : endpoint(std::move(ep)),
           work_guard(asio::make_work_guard(io)),
@@ -168,10 +152,8 @@ struct Client::Impl {
         wire_services();
     }
 
-    // Erst sauber trennen (blockiert, bis die Verbindung zu ist), dann den
-    // io_context freigeben und den Thread joinen. Darf nicht auf dem
-    // IO-Thread laufen: shutdown() wartet auf Arbeit, die dort ausgefuehrt
-    // werden muss.
+    // Must not run on the IO thread: shutdown() waits for work that has to
+    // be executed there.
     ~Impl()
     {
         shutdown();
@@ -180,18 +162,12 @@ struct Client::Impl {
         if (io_thread.joinable()) io_thread.join();
     }
 
-    // ------------------------------------------------------------------
-    // Service-Verdrahtung
-    // ------------------------------------------------------------------
+    // --- Service wiring ---
 
-    // Baut die drei Bruecken (submit, runner, send), ueber die die Services
-    // von beliebigen Threads auf den IO-Thread wechseln, und bindet sie an
-    // alle Domaenen-Services. Laeuft einmalig im Konstruktor.
     void wire_services()
     {
-        // Request auf den IO-Thread posten und dort dem Dispatcher der
-        // aktuellen Session uebergeben; ohne Session sofort NotConnected.
-        // Der Handler laeuft damit immer auf dem IO-Thread.
+        // The handler always runs on the IO thread; without a session,
+        // NotConnected immediately.
         auto submit = [this](protocol::RequestSpec spec,
                              protocol::ResponseHandler handler) {
             asio::post(io, [this, spec = std::move(spec),
@@ -206,10 +182,8 @@ struct Client::Impl {
             });
         };
 
-        // BlockingRunner fuer die synchronen APIs: postet die Arbeit auf den
-        // IO-Thread. Vom IO-Thread selbst wird abgelehnt, weil der Aufrufer
-        // danach auf eine Completion warten wuerde, die nur dieser Thread
-        // liefern kann.
+        // Rejected from the IO thread itself, because the caller would then
+        // wait for a completion that only this thread can deliver.
         auto runner = [this](std::function<void()> work) -> Status {
             if (std::this_thread::get_id() == io_thread_id) {
                 return fail(make_error(
@@ -221,17 +195,16 @@ struct Client::Impl {
             return ok();
         };
 
-        // Fire-and-forget: Nachricht auf dem IO-Thread ueber die Session
-        // senden; ohne Session wird sie ohne Rueckmeldung verworfen.
+        // Fire-and-forget: without a session the message is dropped without
+        // feedback.
         auto send = [this](std::string type, nlohmann::json body) {
             asio::post(io, [this, type = std::move(type), body = std::move(body)] {
                 if (session) session->send_message(type, body);
             });
         };
 
-        // Maintenance bekommt keinen eigenen Kanal, sondern die anderen
-        // Services plus eine Abfrage, die enable_test_commands bei jedem
-        // Aufruf frisch aus den Optionen liest.
+        // enable_test_commands is read fresh from the options on every
+        // call.
         datapoints.bind(submit, runner);
         commands.bind(submit, runner);
         logs.bind(submit, runner, datapoints);
@@ -240,14 +213,10 @@ struct Client::Impl {
         raw.bind(submit, std::move(send), runner);
     }
 
-    // ------------------------------------------------------------------
-    // Zustand
-    // ------------------------------------------------------------------
+    // --- State ---
 
-    // IO-Thread. Setzt den atomaren Zustand und veroeffentlicht bei einem
-    // echten Wechsel ein ConnectionStateChange auf dem EventBus (synchron,
-    // die Handler laufen also auf dem IO-Thread). Gleicher Zustand = No-op.
-    // ready_info nur beim Wechsel nach Ready, cause bei Verlust/Fehler.
+    // Publishes synchronously on the EventBus, so the handlers run on the
+    // IO thread. Same state = no-op.
     void enter_state(ClientState next, std::optional<ConnectionInfo> ready_info,
                      std::optional<Error> cause)
     {
@@ -263,23 +232,20 @@ struct Client::Impl {
         events.publish(change);
     }
 
-    // ------------------------------------------------------------------
-    // Verbindungsaufbau (IO-Thread)
-    // ------------------------------------------------------------------
+    // --- Connection setup (IO thread) ---
 
-    // IO-Thread. Startet eine Verbindungsrunde oder haengt die Completion an
-    // die bereits laufende; completion darf leer sein (automatischer
-    // Reconnect). Jede Completion wird genau einmal bedient: sofort (Ready,
-    // Konfigurationsfehler) oder ueber complete_connect().
+    // completion may be empty (automatic reconnect). Every completion is
+    // served exactly once: immediately (Ready, configuration error) or
+    // via complete_connect().
     void begin_connect(ConnectCompletion completion)
     {
         const ClientState current = state.load();
 
-        // Bereits verbunden ⇒ sofort antworten statt die Completion
-        // stillschweigend einzureihen (haette nie gefeuert -> Deadlock).
+        // Already connected ⇒ respond immediately instead of silently
+        // queueing the completion (would never have fired -> deadlock).
         if (current == ClientState::Ready) {
-            // Laeuft gerade ein disconnect(), ist "verbunden" nur noch ein
-            // Uebergangszustand: nicht als Erfolg melden.
+            // While a disconnect() is in progress, "connected" is merely a
+            // transitional state: do not report it as success.
             if (user_disconnect) {
                 if (completion) {
                     completion(fail(make_error(ErrorDomain::Internal,
@@ -294,18 +260,16 @@ struct Client::Impl {
         if (completion) connect_completions.push_back(std::move(completion));
         if (current != ClientState::Disconnected &&
             current != ClientState::Reconnecting) {
-            return;   // Versuch laeuft; Completion haengt an derselben Runde
+            return;   // attempt running; completion joins the same round
         }
-        // Manueller connect() waehrend des Backoffs ersetzt den Timer.
+        // A manual connect() during the backoff replaces the timer.
         reconnect_timer.cancel();
 
-        // Konfiguration pruefen (TLS nur ohne eigene Transport-Factory
-        // Pflicht) und fuer die Dauer der Verbindung sperren.
-        // Ein Fehler laeuft ueber handle_connection_lost(): Sperre loesen,
-        // Zustand setzen und - falls die Runde vom Reconnect-Timer kam -
-        // den naechsten Versuch planen statt in Reconnecting zu haengen.
-        // Neue Runde: ein frueheres disconnect() gilt nicht mehr, sonst
-        // wuerde ein Konfigurationsfehler als "cancelled" gemeldet.
+        // A configuration error goes through handle_connection_lost(): release
+        // the lock, set the state and - if the round came from the reconnect
+        // timer - schedule the next attempt instead of hanging in Reconnecting.
+        // New round: an earlier disconnect() no longer applies, otherwise
+        // a configuration error would be reported as "cancelled".
         user_disconnect = false;
         if (auto status = security.validate(!transport_factory); !status) {
             handle_connection_lost(status.error());
@@ -313,14 +277,14 @@ struct Client::Impl {
         }
         security.lock();
         session_failure.reset();
-        // Pro Verbindungsrunde eine frische Session — die Konfiguration
-        // (Credentials, KID, OTA-Policy) kann sich zwischen Verbindungen
-        // geaendert haben.
+        // A fresh session per connection round — the configuration
+        // (credentials, KID, OTA policy) may have changed between
+        // connections.
         session.reset();
 
-        // Dialer bauen (SSL-Kontext laden bzw. Factory fragen); scheitert
-        // das, endet die Runde wie ein Verbindungsverlust - sonst bliebe
-        // die Sicherheitskonfiguration gesperrt, obwohl nichts verbunden ist.
+        // If building the dialer fails, the round ends like a connection loss -
+        // otherwise the security configuration would stay locked although
+        // nothing is connected.
         auto opened_dialer = make_dialer();
         if (!opened_dialer) {
             handle_connection_lost(opened_dialer.error());
@@ -331,27 +295,21 @@ struct Client::Impl {
         enter_state(ClientState::Resolving, std::nullopt, std::nullopt);
         dialer = std::move(*opened_dialer);
 
-        // Der Transport meldet keine Zwischenphasen: der Zustand bleibt
-        // Resolving, bis der WebSocket offen ist. attempt haelt den Dialer
-        // am Leben, auch nachdem dialer in der Completion geleert wurde.
-        // Weiter geht es in on_dial_finished().
+        // The transport reports no intermediate phases: the state stays
+        // Resolving until the WebSocket is open. attempt keeps the dialer
+        // alive even after dialer has been cleared in the completion.
         dialer->async_open([this, attempt = dialer](
                                Result<transport::TransportPtr> opened) {
             on_dial_finished(std::move(opened));
         });
     }
 
-    // IO-Thread. Kopie der zuletzt gemeldeten ConnectionInfo unter dem
-    // Mutex (nullopt vor dem ersten Ready).
     std::optional<ConnectionInfo> info_copy() const
     {
         std::lock_guard lock(info_mutex);
         return info;
     }
 
-    // IO-Thread, Completion des Dialers. Fehler -> Runde endet wie ein
-    // Verbindungsverlust. Erfolg -> Transport uebernehmen, Empfangs- und
-    // Close-Handler verdrahten, Fountain-Handshake anstossen, Tick starten.
     void on_dial_finished(Result<transport::TransportPtr> opened)
     {
         dialer.reset();
@@ -360,10 +318,8 @@ struct Client::Impl {
             return;
         }
         transport = std::move(*opened);
-        // Eingehende Text-Frames gehen unveraendert an die Session.
         transport->set_receive_handler(
             [this](std::string_view frame) { session->on_text(frame); });
-        // Schliessen des Transports (egal von welcher Seite) raeumt auf.
         transport->set_close_handler(
             [this](Error error) { handle_transport_closed(std::move(error)); });
 
@@ -372,8 +328,8 @@ struct Client::Impl {
         arm_tick();
     }
 
-    // Ohne Factory den WSS-Transport bauen; mit Factory kommt der Dialer von
-    // aussen und erhaelt eine post()-Funktion fuer den IO-Thread.
+    // With a factory the dialer comes from outside and is given a post()
+    // function for the IO thread.
     Result<std::shared_ptr<transport::ITransportDialer>> make_dialer()
     {
         if (transport_factory) {
@@ -396,10 +352,6 @@ struct Client::Impl {
                                             wss_options));
     }
 
-    // IO-Thread. Legt die ControllerSession an, falls keine existiert:
-    // Konfiguration aus security/options kopieren, Sende- und Close-Funktion
-    // auf den jeweils aktuellen Transport legen, Session-Callbacks auf
-    // Zustand, Datenpunktmanager und EventBus verdrahten.
     void ensure_session()
     {
         if (session) return;
@@ -414,9 +366,8 @@ struct Client::Impl {
 
         session = std::make_unique<protocol::ControllerSession>(
             std::move(config),
-            // Sendefunktion der Session: false = kein offener Transport.
-            // Ein spaeterer Sendefehler wird nur geloggt; der Request
-            // laeuft dann in seinen Timeout bzw. den Verbindungsabbruch.
+            // A later send error is only logged; the request then runs
+            // into its timeout or the connection abort.
             [this](std::string frame) {
                 if (!transport || !transport->is_open()) return false;
                 transport->async_send(std::move(frame), [](Status sent) {
@@ -426,15 +377,12 @@ struct Client::Impl {
                 });
                 return true;
             },
-            // Close-Funktion der Session (z. B. Protokoll-/Auth-Fehler).
             [this](std::uint16_t code, std::string reason) {
                 if (transport) transport->close(code, std::move(reason));
             });
 
         protocol::ControllerSession::Callbacks callbacks;
-        // Handshake fertig: ConnectionInfo unter dem Mutex ablegen, Backoff
-        // zuruecksetzen, Reconnect freischalten (was_ready), Poller neu
-        // anlaufen lassen. Zustand ZUERST, dann die connect()-Completions.
+        // State FIRST, then the connect() completions.
         callbacks.on_ready = [this](const ConnectionInfo& ready) {
             {
                 std::lock_guard lock(info_mutex);
@@ -446,11 +394,9 @@ struct Client::Impl {
             poller.on_reconnected();
             complete_connect(Result<ConnectionInfo>(ready));
         };
-        // Ursache nur merken; gemeldet wird sie in handle_transport_closed(),
-        // sobald der Transport nach dem Fehler tatsaechlich zu ist.
+        // Only remember the cause; it is reported in handle_transport_closed()
+        // once the transport is actually closed after the error.
         callbacks.on_failed = [this](Error error) { session_failure = error; };
-        // Unaufgeforderte Reports fliessen in den Datenpunkt-Cache, alle
-        // uebrigen Geraetenachrichten unveraendert auf den EventBus.
         callbacks.on_dp_report = [this](const nlohmann::json& dp,
                                         std::optional<std::uint32_t> seq) {
             datapoints.ingest_report(dp, DatapointSource::UnsolicitedReport, seq);
@@ -475,10 +421,9 @@ struct Client::Impl {
         session->set_callbacks(std::move(callbacks));
     }
 
-    // IO-Thread. Selbst nachladender 100-ms-Timer: treibt die Deadlines der
-    // Session und — nur im Zustand Ready — den Poller. Die Kette endet, wenn
-    // der Timer abgebrochen wird oder kein offener Transport mehr da ist;
-    // die naechste Verbindungsrunde startet sie neu.
+    // The chain ends when the timer is cancelled or no open transport is
+    // left; the next connection round restarts it.
+    // The poller only runs in the Ready state.
     void arm_tick()
     {
         tick_timer.expires_after(kTickInterval);
@@ -493,20 +438,14 @@ struct Client::Impl {
         });
     }
 
-    // ------------------------------------------------------------------
-    // Verbindungsverlust / Reconnect (IO-Thread)
-    // ------------------------------------------------------------------
+    // --- Connection loss / reconnect (IO thread) ---
 
-    // IO-Thread, CloseHandler des Transports (genau einmal pro offener
-    // Verbindung). Gibt den Transport frei, laesst die Session ihre offenen
-    // Requests abbrechen, markiert alle Cache-Werte als veraltet und
-    // entscheidet danach ueber Reconnect oder Ende.
     void handle_transport_closed(Error error)
     {
         tick_timer.cancel();
         transport.reset();
 
-        // Die Session kennt die praezisere Ursache (auth_failed, ...).
+        // The session knows the more precise cause (auth_failed, ...).
         const Error cause = session_failure ? *session_failure : error;
         if (session) session->on_transport_closed(cause);
         datapoints.mark_all_stale();
@@ -514,15 +453,10 @@ struct Client::Impl {
         handle_connection_lost(cause);
     }
 
-    // IO-Thread. Gemeinsamer Endpunkt fuer "Aufbau gescheitert" und
-    // "Verbindung verloren". Drei Ausgaenge: gewolltes Trennen ->
-    // Disconnected, Fehler ohne Reconnect -> Disconnected mit Ursache,
-    // sonst -> Reconnecting mit Backoff-Timer. Wartende connect()-
-    // Completions bekommen in jedem Fall einen Fehler.
+    // Common end point for "setup failed" and "connection lost". Waiting
+    // connect() completions get an error in either case.
     void handle_connection_lost(Error cause)
     {
-        // Vom Nutzer ausgeloest: kein Fehler als Ursache, wartende
-        // connect()-Aufrufe enden mit Cancelled, disconnect()-Warter frei.
         if (user_disconnect) {
             security.unlock();
             enter_state(ClientState::Disconnected, std::nullopt, std::nullopt);
@@ -531,11 +465,11 @@ struct Client::Impl {
             return;
         }
 
-        // Ein laufender connect()-Aufruf bekommt den Fehler direkt; der
-        // automatische Reconnect greift erst NACH einem erfolgreichen
-        // connect() — Erstverbindungsfehler sollen sichtbar scheitern.
-        // Reihenfolge: ERST den Zustand setzen, DANN die Completions rufen —
-        // sonst sieht der Aufrufer nach connect() noch einen Zwischenzustand.
+        // A connect() call in progress gets the error directly; the
+        // automatic reconnect only kicks in AFTER a successful connect() —
+        // errors on the first connection should fail visibly.
+        // Order: FIRST set the state, THEN call the completions — otherwise
+        // the caller still sees an intermediate state after connect().
         if (!was_ready || !options.reconnect.enabled) {
             security.unlock();
             enter_state(ClientState::Disconnected, std::nullopt, cause);
@@ -551,8 +485,8 @@ struct Client::Impl {
         enter_state(ClientState::Reconnecting, std::nullopt, cause);
         complete_connect(fail(std::move(cause)));
 
-        // Naechsten Versuch ohne Completion starten; ein Abbruch des Timers
-        // (disconnect oder manueller connect()) beendet die Kette.
+        // Start the next attempt without a completion; cancelling the timer
+        // (disconnect or manual connect()) ends the chain.
         reconnect_timer.expires_after(delay);
         reconnect_timer.async_wait([this](const boost::system::error_code& ec) {
             if (ec || user_disconnect) return;
@@ -560,10 +494,8 @@ struct Client::Impl {
         });
     }
 
-    // IO-Thread. Wartezeit bis zum naechsten Reconnect-Versuch. Auth-Fehler
-    // bekommen den festen Abstand (nicht die Auth-Failure-Strikes des
-    // Geraets fuellen) und veraendern den Backoff nicht; sonst wird der
-    // Backoff fortgeschrieben und optional bis zu 25 % Jitter addiert.
+    // Auth errors get the fixed interval (do not fill up the device's auth
+    // failure strikes) and do not change the backoff.
     std::chrono::seconds next_reconnect_delay(bool auth_failure)
     {
         std::chrono::seconds delay =
@@ -578,43 +510,36 @@ struct Client::Impl {
         return delay;
     }
 
-    // IO-Thread. Bedient alle wartenden connect()-Completions mit demselben
-    // Ergebnis. Die Liste wird vorher herausgetauscht, damit eine Completion
-    // gefahrlos erneut connect() anstossen kann.
+    // The list is swapped out first so a completion can safely trigger
+    // connect() again.
     void complete_connect(Result<ConnectionInfo> result)
     {
         auto completions = std::exchange(connect_completions, {});
         for (auto& completion : completions) completion(result);
     }
 
-    // IO-Thread. Weckt alle disconnect()-Warter, sobald die Verbindung
-    // wirklich zu ist; Liste aus demselben Grund vorher herausgetauscht.
     void complete_disconnect()
     {
         auto waiters = std::exchange(disconnect_waiters, {});
         for (auto& waiter : waiters) waiter();
     }
 
-    // ------------------------------------------------------------------
-    // Shutdown
-    // ------------------------------------------------------------------
+    // --- Shutdown ---
 
-    // IO-Thread. done wird gerufen, sobald die Verbindung WIRKLICH zu ist
-    // (nicht nur der Close angestossen wurde) — Grundlage fuer disconnect()
-    // und async_disconnect().
+    // done is called once the connection is REALLY closed (not merely once
+    // the close has been initiated).
     void request_disconnect(std::function<void()> done)
     {
         user_disconnect = true;
-        // Neue Sitzung nach disconnect(): der naechste connect() ist wieder
-        // eine Erstverbindung (Fehler melden statt still wiederholen).
+        // New session after disconnect(): the next connect() is a first
+        // connection again (report errors instead of silently retrying).
         was_ready = false;
         current_backoff = std::chrono::seconds{0};
         poller.stop();
         reconnect_timer.cancel();
         tick_timer.cancel();
 
-        // Weder Transport noch Versuch (getrennt oder im Backoff): sofort
-        // fertig.
+        // Neither transport nor attempt (disconnected or in backoff): done.
         if (!transport && !dialer) {
             security.unlock();
             enter_state(ClientState::Disconnected, std::nullopt, std::nullopt);
@@ -622,30 +547,25 @@ struct Client::Impl {
             return;
         }
 
-        // In beiden uebrigen Faellen kommt done spaeter ueber
+        // In both remaining cases done arrives later via
         // handle_connection_lost (user_disconnect) -> complete_disconnect.
         if (done) disconnect_waiters.push_back(std::move(done));
         if (transport) {
-            // Offene Verbindung: Close anstossen, der CloseHandler meldet.
             transport->close(transport::kCloseNormal, "client shutdown");
         } else {
-            // Verbindungsaufbau laeuft noch: abbrechen; die Open-Completion
-            // kommt dann mit einem Fehler.
+            // The open completion then arrives with an error.
             dialer->cancel();
         }
     }
 
-    // IO-Thread. Dispatcher-Zaehler der aktuellen Session; ohne Session
-    // alles 0.
     protocol::DispatcherMetrics current_metrics() const
     {
         return session ? session->metrics() : protocol::DispatcherMetrics{};
     }
 
-    // Fremd-Thread (nie IO-Thread — der Aufrufer blockiert, bis dieser die
-    // gepostete Arbeit erledigt hat). Stoesst request_disconnect() an und
-    // wartet, bis die Verbindung zu ist. Der Promise liegt auf dem Stack;
-    // das ist sicher, weil erst nach set_value() zurueckgekehrt wird.
+    // Only from other threads (never the IO thread — the caller blocks until
+    // it has done the posted work). The promise lives on the stack; that is
+    // safe because we only return after set_value().
     void shutdown()
     {
         std::promise<void> done;
@@ -656,57 +576,43 @@ struct Client::Impl {
     }
 };
 
-// ---------------------------------------------------------------------------
-// Client
-// ---------------------------------------------------------------------------
+// --- Client ---
 
-// Legt Impl an und startet damit bereits den IO-Thread; eine Verbindung
-// wird erst mit connect() aufgebaut.
 Client::Client(Endpoint endpoint) : impl_(std::make_unique<Impl>(std::move(endpoint)))
 {
 }
 
-// Destruktor und Moves stehen hier, weil Impl erst in dieser Datei
-// vollstaendig ist. Das Zerstoeren trennt die Verbindung und joint den
-// IO-Thread (siehe ~Impl); ein weggemovter Client hat kein Impl mehr und
-// darf nur noch zerstoert oder neu zugewiesen werden.
+// Destructor and moves live here because Impl is only complete in this
+// file. A moved-from client no longer has an Impl and may only be
+// destroyed or reassigned.
 Client::~Client() = default;
-// Move-Konstruktor: uebernimmt Impl (und damit IO-Thread und Services).
 Client::Client(Client&&) noexcept = default;
-// Move-Zuweisung: zerstoert das bisherige Impl (trennt, joint) und
-// uebernimmt das der Quelle.
 Client& Client::operator=(Client&&) noexcept = default;
 
-// Einstieg in die Fluent-Konfiguration; der Client entsteht erst in build().
 Client::Builder Client::builder(Endpoint endpoint)
 {
     return Builder{std::move(endpoint)};
 }
 
-// Direkte Referenzen auf die Konfiguration in Impl, ohne Lock: gelesen
-// werden sie auf dem IO-Thread beim Verbindungsaufbau (begin_connect,
-// make_dialer, ensure_session) bzw. beim Reconnect-Backoff.
+// No lock: the configuration is read on the IO thread during connection
+// setup or the reconnect backoff.
 SecurityConfiguration& Client::security() noexcept { return impl_->security; }
-// Laufzeitoptionen in Impl; gleiche Regeln wie bei security().
 ClientOptions& Client::options() noexcept { return impl_->options; }
 
-// Wird nur gespeichert (ohne Lock); wirksam ab der naechsten
-// Verbindungsrunde, weil ensure_session() die Policy in die Session kopiert.
+// Takes effect from the next connection round on, because ensure_session()
+// copies the policy into the session.
 void Client::set_ota_policy(std::shared_ptr<protocol::OtaPolicy> policy)
 {
     impl_->ota_policy = std::move(policy);
 }
 
-// Wird nur gespeichert (ohne Lock); make_dialer() fragt die Factory pro
-// Verbindungsrunde nach einem frischen Dialer.
 void Client::set_transport_factory(transport::DialerFactory factory)
 {
     impl_->transport_factory = std::move(factory);
 }
 
-// Von jedem Thread aufrufbar: postet begin_connect() auf den IO-Thread.
-// Der rohe Impl-Zeiger ist gueltig, weil ~Impl den IO-Thread joint, bevor
-// Impl freigegeben wird.
+// The raw Impl pointer is valid because ~Impl joins the IO thread before
+// Impl is released.
 void Client::async_connect(ConnectCompletion completion)
 {
     asio::post(impl_->io, [impl = impl_.get(), completion = std::move(completion)] {
@@ -714,8 +620,6 @@ void Client::async_connect(ConnectCompletion completion)
     });
 }
 
-// Synchroner Wrapper um async_connect(): wartet auf die Completion (Ready
-// oder Fehler). Vom IO-Thread verboten, weil der Aufruf sich selbst blockierte.
 Result<ConnectionInfo> Client::connect()
 {
     if (std::this_thread::get_id() == impl_->io_thread_id) {
@@ -723,9 +627,8 @@ Result<ConnectionInfo> Client::connect()
                                "connect() must not be called from the IO thread"));
     }
 
-    // Uebergabepunkt zwischen IO-Thread (schreibt result) und Aufrufer
-    // (wartet auf cv). Per shared_ptr geteilt, damit die Completion auch
-    // dann noch ein gueltiges Ziel hat, wenn der Aufrufer schon zurueck ist.
+    // Shared via shared_ptr so the completion still has a valid target
+    // after the caller has already returned.
     struct Shared {
         std::mutex mutex;
         std::condition_variable cv;
@@ -744,9 +647,6 @@ Result<ConnectionInfo> Client::connect()
     return std::move(*shared->result);
 }
 
-// Blockiert ueber Impl::shutdown(), bis die Verbindung zu ist. Vom IO-Thread
-// verboten (wuerde auf sich selbst warten). Liefert sonst immer ok(), auch
-// wenn gar keine Verbindung bestand.
 Result<void> Client::disconnect()
 {
     if (std::this_thread::get_id() == impl_->io_thread_id) {
@@ -757,9 +657,7 @@ Result<void> Client::disconnect()
     return ok();
 }
 
-// Postet request_disconnect() auf den IO-Thread. Die VoidCompletion wird in
-// ein parameterloses done verpackt und kommt auf dem IO-Thread mit ok();
-// eine leere Completion bleibt leer, damit kein Warter eingereiht wird.
+// An empty completion stays empty so that no waiter gets queued.
 void Client::async_disconnect(VoidCompletion completion)
 {
     asio::post(impl_->io, [impl = impl_.get(), completion = std::move(completion)] {
@@ -769,60 +667,44 @@ void Client::async_disconnect(VoidCompletion completion)
     });
 }
 
-// Atomarer Lesezugriff auf den Verbindungszustand, von jedem Thread.
 ClientState Client::state() const noexcept { return impl_->state.load(); }
-// Kurzform fuer state() == ClientState::Ready.
 bool Client::ready() const noexcept { return state() == ClientState::Ready; }
 
-// Kopie unter info_mutex. Der Wert wird beim Ready gesetzt und beim Trennen
-// nicht geloescht — er beschreibt also die letzte erfolgreiche Verbindung.
+// The value is not cleared on disconnect — so it describes the last
+// successful connection.
 std::optional<ConnectionInfo> Client::connection_info() const
 {
     return impl_->info_copy();
 }
 
-// Zugriff auf die Services in Impl. Die Referenzen bleiben gueltig, solange
-// der Client lebt (auch ueber Reconnects und einen Move des Clients hinweg).
-
-// Datenpunkte lesen/schreiben/abonnieren, inklusive Cache.
+// The references stay valid as long as the client lives (also across
+// reconnects and a move of the client).
 DatapointManager& Client::datapoints() noexcept { return impl_->datapoints; }
-// Zyklisches Abfragen von Datenpunkten und Keepalive.
 DatapointPoller& Client::polling() noexcept { return impl_->poller; }
-// Geraetekommandos (Pumpensteuerung usw.).
 CommandService& Client::commands() noexcept { return impl_->commands; }
-// Abruf der Geraetelogs.
 LogService& Client::logs() noexcept { return impl_->logs; }
-// Wartungs- und Diagnoseoperationen.
 MaintenanceService& Client::maintenance() noexcept { return impl_->maintenance; }
-// Spontane Geraeteereignisse und Zustandswechsel.
 EventBus& Client::events() noexcept { return impl_->events; }
-// Rohe Protokoll-Requests fuer Werkzeuge/Tests.
 RawProtocol& Client::raw() noexcept { return impl_->raw; }
 
-// ---------------------------------------------------------------------------
-// Client::Builder
-// ---------------------------------------------------------------------------
+// --- Client::Builder ---
 
-// Die with_*-Methoden merken sich nur den Wert; angewendet und geprueft
-// wird alles erst in build().
-
-// Merkt die TLS-Credentials; build() reicht sie an set_tls() weiter.
+// The with_* methods only store the value; everything is applied and
+// checked only in build().
 Client::Builder& Client::Builder::with_tls(TlsCredentials credentials)
 {
     tls_ = std::move(credentials);
     return *this;
 }
 
-// Merkt KID und Schluessel; build() macht daraus per set_hmac() einen
-// FixedCredentialProvider.
 Client::Builder& Client::Builder::with_hmac(HmacCredentials credentials)
 {
     hmac_ = std::move(credentials);
     return *this;
 }
 
-// Merkt einen eigenen Provider; build() setzt ihn NACH with_hmac(), er
-// gewinnt also, wenn beides angegeben ist.
+// build() sets the provider AFTER with_hmac(), so it wins if both are
+// given.
 Client::Builder& Client::Builder::with_credential_provider(
     std::shared_ptr<CredentialProvider> provider)
 {
@@ -830,31 +712,26 @@ Client::Builder& Client::Builder::with_credential_provider(
     return *this;
 }
 
-// Merkt die erwartete device_id fuer die Identitaetspruefung der Session.
 Client::Builder& Client::Builder::with_expected_device(std::string device_id)
 {
     expected_device_ = std::move(device_id);
     return *this;
 }
 
-// Ersetzt die kompletten Optionen; eine per with_reconnect() gesetzte
-// Policy bleibt davon unberuehrt und gewinnt in build().
+// A policy set via with_reconnect() stays untouched and wins in
+// build().
 Client::Builder& Client::Builder::with_options(ClientOptions options)
 {
     options_ = std::move(options);
     return *this;
 }
 
-// Haelt die Policy getrennt von options_, damit die Reihenfolge von
-// with_options() und with_reconnect() keine Rolle spielt.
 Client::Builder& Client::Builder::with_reconnect(ReconnectPolicy policy)
 {
     reconnect_ = policy;
     return *this;
 }
 
-// Merkt die OTA-Policy; ohne Aufruf bleibt der Zeiger leer und die Session
-// verwendet ihre Vorgabe.
 Client::Builder& Client::Builder::with_ota_policy(
     std::shared_ptr<protocol::OtaPolicy> policy)
 {
@@ -862,7 +739,6 @@ Client::Builder& Client::Builder::with_ota_policy(
     return *this;
 }
 
-// Merkt die Factory; build() verzichtet dann auf die TLS-Pflicht.
 Client::Builder& Client::Builder::with_transport_factory(
     transport::DialerFactory factory)
 {
@@ -870,15 +746,13 @@ Client::Builder& Client::Builder::with_transport_factory(
     return *this;
 }
 
-// Baut den Client und uebernimmt die gesammelte Konfiguration; jeder
-// Konfigurationsfehler (Dateien, fehlende Credentials) kommt als Result.
 Result<Client> Client::Builder::build()
 {
     Client client{endpoint_};
 
-    // Einfache Werte uebernehmen. ota_ und transport_factory_ werden dabei
-    // aus dem Builder herausgemovt, ebenso unten tls_/hmac_/provider_ — ein
-    // zweites build() auf demselben Builder hat diese Teile nicht mehr.
+    // ota_, transport_factory_ and, below, tls_/hmac_/provider_ are moved
+    // out of the builder — a second build() on the same builder no longer
+    // has these parts.
     if (options_) client.options() = *options_;
     if (reconnect_) client.options().reconnect = *reconnect_;
     client.security().set_expected_device_id(expected_device_);
@@ -886,9 +760,8 @@ Result<Client> Client::Builder::build()
     const bool custom_transport = static_cast<bool>(transport_factory_);
     if (custom_transport) client.set_transport_factory(std::move(transport_factory_));
 
-    // Sicherheitsparameter setzen; set_tls() prueft die Dateien sofort.
-    // Reihenfolge HMAC vor Provider: der Provider ueberschreibt den aus
-    // dem HMAC-Schluessel abgeleiteten.
+    // Order HMAC before provider: the provider overrides the one derived
+    // from the HMAC key.
     if (tls_) {
         if (auto status = client.security().set_tls(std::move(*tls_)); !status) {
             return fail(status.error());
@@ -907,19 +780,17 @@ Result<Client> Client::Builder::build()
         }
     }
 
-    // Konfigurationsfehler frueh melden, nicht erst beim connect().
+    // Report configuration errors early, not only at connect().
     if (auto status = client.security().validate(!custom_transport); !status) {
         return fail(status.error());
     }
     return client;
 }
 
-// Liest die Zaehler immer auf dem IO-Thread: direkt, wenn der Aufrufer
-// schon dort ist, sonst per post() und blockierendem Promise.
 protocol::DispatcherMetrics Client::metrics() const
 {
-    // Kurz auf den IO-Thread huepfen — die Dispatcher-Container sind nicht
-    // fuer Fremd-Thread-Zugriff synchronisiert.
+    // Hop onto the IO thread briefly — the dispatcher containers are not
+    // synchronized for access from other threads.
     if (std::this_thread::get_id() == impl_->io_thread_id) {
         return impl_->current_metrics();
     }

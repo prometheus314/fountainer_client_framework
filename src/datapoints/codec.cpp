@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Melowsyne Unipessoal Lda
 // Author: Sascha G. Eurich <se@melowsyne.com>
 //
-// Datenpunkt-Codec: Wire-JSON <-> typisierte Werte, Bereichspruefung, Anzeige.
+// Datapoint codec: wire JSON <-> typed values, range check, display.
 #include "fountainer/datapoints/codec.hpp"
 
 #include <cctype>
@@ -15,8 +15,6 @@
 namespace fountainer {
 namespace {
 
-// Validierungsfehler mit dem Datenpunktnamen als Praefix der Meldung und im
-// datapoint-Feld.
 Error value_error(ErrorCode code, const DatapointDescriptor& descriptor,
                   std::string detail)
 {
@@ -35,8 +33,7 @@ Error out_of_range(const DatapointDescriptor& descriptor, std::string detail)
     return value_error(ErrorCode::OutOfRange, descriptor, std::move(detail));
 }
 
-// U64 in der Wire-Darstellung: 16 Hex-Stellen in Grossbuchstaben —
-// identisch zur Firmware.
+// 16 upper-case hex digits — identical to the firmware.
 std::string u64_hex(std::uint64_t value)
 {
     char buffer[17];
@@ -45,16 +42,14 @@ std::string u64_hex(std::uint64_t value)
     return buffer;
 }
 
-// U64 kommt als 16-stelliger Hex-String ("0000000000000F01") herein; die
-// Firmware akzeptiert beim Schreiben zusaetzlich Dezimal (strtoull mit
-// base 0).
-// Hier wird immer als Hex (Basis 16) gelesen; der ganze String muss
-// verbraucht sein. Fehler (leer, Restzeichen, Ueberlauf) -> TypeMismatch.
+// On write the firmware additionally accepts decimal (strtoull with
+// base 0); here the value is always read as hex, and the whole string
+// must be consumed.
 Result<std::uint64_t> parse_u64(const DatapointDescriptor& descriptor,
                                 const std::string& text)
 {
-    // strtoull selbst naehme fuehrende Leerzeichen und ein Vorzeichen an
-    // ("-1" ergaebe 0xFFFF...): das erste Zeichen muss eine Hex-Ziffer sein.
+    // strtoull itself would accept leading whitespace and a sign
+    // ("-1" would yield 0xFFFF...): the first char must be a hex digit.
     if (text.empty() || std::isxdigit(static_cast<unsigned char>(text.front())) == 0) {
         return fail(type_mismatch(descriptor, "not a 64-bit hex value: '" + text + "'"));
     }
@@ -67,10 +62,8 @@ Result<std::uint64_t> parse_u64(const DatapointDescriptor& descriptor,
     return static_cast<std::uint64_t>(parsed);
 }
 
-// Ganzzahlige Wire-Typen: JSON-Number -> exakter C++-Typ, ohne stilles
-// Abschneiden (ein 300 in einem U8 ist ein Fehler, kein 44).
-// Nicht endliche Werte -> TypeMismatch, ausserhalb des Typbereichs ->
-// OutOfRange. Nachkommastellen werden auf die naechste Ganzzahl gerundet.
+// No silent truncation (a 300 in a U8 is an error, not a 44);
+// fractional values are rounded to the nearest integer.
 template <typename T>
 Result<DatapointValue> narrow(const DatapointDescriptor& descriptor, double number)
 {
@@ -89,15 +82,14 @@ Result<DatapointValue> narrow(const DatapointDescriptor& descriptor, double numb
 
 }  // namespace
 
-// Index der passenden Alternative in DatapointValue. Die Zahlen muessen
-// zur Reihenfolge der variant-Alternativen in codec.hpp passen. Ein Wert
-// ausserhalb des Enums faellt auf 9 (String) zurueck.
+// The numbers must match the order of the variant alternatives in
+// codec.hpp.
 std::size_t value_index_for(DatapointType type) noexcept
 {
     switch (type) {
     case DatapointType::Bool: return 0;
     case DatapointType::U8:   return 1;
-    case DatapointType::Enum: return 1;   // ENUM ist auf dem Draht ein U8
+    case DatapointType::Enum: return 1;   // ENUM is a U8 on the wire
     case DatapointType::U16:  return 2;
     case DatapointType::U32:  return 3;
     case DatapointType::U64:  return 4;
@@ -110,12 +102,9 @@ std::size_t value_index_for(DatapointType type) noexcept
     return 9;
 }
 
-// Strikte Typpruefung je Wire-Typ; Ganzzahlen muessen exakt in den
-// Zieltyp passen (keine stille Kuerzung).
 Result<DatapointValue> value_from_json(const DatapointDescriptor& descriptor,
                                        const nlohmann::json& json)
 {
-    // Zuerst die Typen, die keine JSON-Number sind.
     switch (descriptor.type) {
     case DatapointType::Bool:
         if (!json.is_boolean()) return fail(type_mismatch(descriptor, "expected bool"));
@@ -138,8 +127,8 @@ Result<DatapointValue> value_from_json(const DatapointDescriptor& descriptor,
         break;
     }
 
-    // Alle uebrigen Typen kommen als Number; ueber double gelesen, weil
-    // double jeden 32-Bit-Ganzzahlwert exakt darstellt.
+    // All remaining types arrive as Number; read via double because
+    // double represents every 32-bit integer value exactly.
     if (!json.is_number()) return fail(type_mismatch(descriptor, "expected number"));
     const double number = json.get<double>();
 
@@ -152,7 +141,7 @@ Result<DatapointValue> value_from_json(const DatapointDescriptor& descriptor,
     case DatapointType::I16:  return narrow<std::int16_t>(descriptor, number);
     case DatapointType::I32:  return narrow<std::int32_t>(descriptor, number);
     case DatapointType::F32:
-        // Ausserhalb des float-Bereichs waere die Wandlung undefiniert.
+        // Outside the float range the conversion would be undefined.
         if (std::abs(number) > static_cast<double>(std::numeric_limits<float>::max())) {
             return fail(out_of_range(descriptor, "value exceeds the float range"));
         }
@@ -161,9 +150,8 @@ Result<DatapointValue> value_from_json(const DatapointDescriptor& descriptor,
     }
 }
 
-// Kodiert den Wert fuers Wire-JSON. Nur U64 braucht den Deskriptor
-// (Hex-String); passt der Wert dort nicht zum Typ, wirft std::get
-// bad_variant_access. Alle anderen Alternativen gehen direkt nach JSON.
+// Only U64 needs the descriptor (hex string); if the value there does not
+// match the type, std::get throws bad_variant_access.
 nlohmann::json value_to_json(const DatapointDescriptor& descriptor,
                              const DatapointValue& value)
 {
@@ -171,12 +159,11 @@ nlohmann::json value_to_json(const DatapointDescriptor& descriptor,
         return nlohmann::json(u64_hex(std::get<std::uint64_t>(value)));
     }
     return std::visit(
-        // Je Alternative nach JSON; 8-Bit-Typen ausdruecklich als Zahl.
         [](const auto& typed) -> nlohmann::json {
             using T = std::decay_t<decltype(typed)>;
             if constexpr (std::is_same_v<T, std::uint8_t> ||
                           std::is_same_v<T, std::int8_t>) {
-                // sonst wuerde nlohmann daraus einen Character machen
+                // otherwise nlohmann would turn it into a character
                 return nlohmann::json(static_cast<int>(typed));
             } else {
                 return nlohmann::json(typed);
@@ -188,7 +175,6 @@ nlohmann::json value_to_json(const DatapointDescriptor& descriptor,
 std::optional<double> numeric_of(const DatapointValue& value)
 {
     return std::visit(
-        // Je Alternative: String -> nullopt, alles andere -> double.
         [](const auto& typed) -> std::optional<double> {
             using T = std::decay_t<decltype(typed)>;
             if constexpr (std::is_same_v<T, std::string>) return std::nullopt;
@@ -197,8 +183,6 @@ std::optional<double> numeric_of(const DatapointValue& value)
         value);
 }
 
-// Typ, min/max (Vergleich in float-Praezision wie die Firmware) und
-// Stringlaenge pruefen; erster Verstoss gewinnt.
 Status validate(const DatapointDescriptor& descriptor, const DatapointValue& value)
 {
     if (value.index() != value_index_for(descriptor.type)) {
@@ -207,7 +191,6 @@ Status validate(const DatapointDescriptor& descriptor, const DatapointValue& val
                             std::string(to_string(descriptor.type))));
     }
 
-    // Strings: nur die Laenge in Bytes zaehlt.
     if (const auto* text = std::get_if<std::string>(&value)) {
         if (text->size() > kDatapointStringMax) {
             return fail(value_error(
@@ -218,23 +201,23 @@ Status validate(const DatapointDescriptor& descriptor, const DatapointValue& val
         return ok();
     }
 
-    if (!descriptor.numeric()) return ok();   // BOOL/U64: keine Grenzen
+    if (!descriptor.numeric()) return ok();   // BOOL/U64: no limits
 
-    // Strings sind oben bereits abgehandelt, hier gibt es immer eine Zahl.
+    // Strings are already handled above, here there is always a number.
     const double number = numeric_of(value).value_or(0.0);
 
-    // NaN besteht jeden Groessenvergleich, Unendlich jede offene Grenze.
+    // NaN passes every magnitude comparison, infinity every open bound.
     if (!std::isfinite(number)) {
         return fail(out_of_range(descriptor, "value is not a finite number"));
     }
 
-    // Die Firmware haelt min/max als FLOAT (dp_desc_t) — der Client muss in
-    // derselben Praezision vergleichen, sonst lehnt er gueltige Grenzwerte
-    // ab (float(0.01) < double(0.01), live am Geraet gefunden).
+    // The firmware holds min/max as FLOAT (dp_desc_t) — the client must
+    // compare in the same precision, otherwise it rejects valid limit
+    // values (float(0.01) < double(0.01), found live on the device).
     const double min_bound = static_cast<double>(static_cast<float>(descriptor.min));
     const double max_bound = static_cast<double>(static_cast<float>(descriptor.max));
 
-    // NaN als Grenze bedeutet "unbeschraenkt".
+    // NaN as a bound means "unbounded".
     if (!std::isnan(min_bound) && number < min_bound) {
         return fail(out_of_range(descriptor, std::to_string(number) + " < min " +
                                                  std::to_string(descriptor.min)));
@@ -246,10 +229,8 @@ Status validate(const DatapointDescriptor& descriptor, const DatapointValue& val
     return ok();
 }
 
-// Formatiert nach der tatsaechlichen Alternative des Werts (nicht nach
-// descriptor.type): bool als true/false, U64 wie auf dem Draht als
-// 16-stelliges Hex, float mit den empfohlenen Nachkommastellen (sonst 3),
-// Ganzzahlen dezimal. Eine Einheit wird mit Leerzeichen angehaengt.
+// Formats according to the value's actual alternative, not according to
+// descriptor.type.
 std::string to_display_string(const DatapointDescriptor& descriptor,
                               const DatapointValue& value)
 {
@@ -269,10 +250,9 @@ std::string to_display_string(const DatapointDescriptor& descriptor,
                       static_cast<double>(*real));
         out = buffer;
     } else {
-        // Restliche Ganzzahltypen; ueber (unsigned) long long, damit
-        // 8-Bit-Werte als Zahl und nicht als Zeichen erscheinen.
+        // Remaining integer types; via (unsigned) long long so that
+        // 8-bit values appear as a number and not as a character.
         out = std::visit(
-            // Je Alternative als Dezimalzahl (String-Zweig unerreichbar).
             [](const auto& typed) -> std::string {
                 using T = std::decay_t<decltype(typed)>;
                 if constexpr (std::is_same_v<T, std::string>) {

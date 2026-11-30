@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Melowsyne Unipessoal Lda
 // Author: Sascha G. Eurich <se@melowsyne.com>
 //
-// Cross-Field-Constraints (Spiegel von dp_constraints_ok der Firmware).
+// Cross-field constraints (mirror of the firmware's dp_constraints_ok).
 #include "fountainer/datapoints/constraints.hpp"
 
 #include <cmath>
@@ -11,8 +11,6 @@ namespace fountainer {
 
 namespace {
 
-// ConstraintViolation mit der verletzten Regel als Meldung; field ist der
-// Datenpunkt, den auch die Firmware als Verursacher nennen wuerde.
 Error violation(std::string_view field, std::string rule)
 {
     return validation_error(ErrorCode::ConstraintViolation, std::move(rule),
@@ -21,13 +19,11 @@ Error violation(std::string_view field, std::string rule)
 
 }  // namespace
 
-// Prueft die Regeln in fester Reihenfolge und liefert den ERSTEN Verstoss.
-// Eine Regel greift nur, wenn alle ihre Operanden bekannt sind; die
-// Vergleiche sind als !(a < b) formuliert, Gleichheit ist also ein
-// Verstoss. value_of muss aufrufbar sein (kein leeres std::function).
+// Returns the FIRST violation in a fixed order. A rule only applies if
+// all its operands are known; equality is a violation.
 Status check_cross_constraints(const ConstraintValueLookup& value_of)
 {
-    // Druckkette: Alert_Low < Min < Max < Alert_High.
+    // Pressure chain: Alert_Low < Min < Max < Alert_High.
     const auto alert_low = value_of("Fon_Alert_Low_Pressure");
     const auto min_pressure = value_of("Fon_Min_Pressure");
     const auto max_pressure = value_of("Fon_Max_Pressure");
@@ -48,8 +44,8 @@ Status check_cross_constraints(const ConstraintValueLookup& value_of)
             "Fon_Alert_Low_Pressure must be < Fon_Min_Pressure"));
     }
 
-    // Laufzeiten: Max_On_Time hat eine absolute Untergrenze und ist obere
-    // Schranke fuer Min_On_Time und Dry_Run_Detect_Time.
+    // Run times: Max_On_Time has an absolute lower limit and is the upper
+    // bound for Min_On_Time and Dry_Run_Detect_Time.
     const auto max_on = value_of("Fon_Max_On_Time");
     if (max_on && *max_on < 10.0) {
         return fail(violation("Fon_Max_On_Time", "Fon_Max_On_Time must be >= 10"));
@@ -66,7 +62,6 @@ Status check_cross_constraints(const ConstraintValueLookup& value_of)
                       "Fon_Dry_Run_Detect_Time must be < Fon_Max_On_Time"));
     }
 
-    // Report-Intervall: einfacher Bereich, Grenzen eingeschlossen.
     if (const auto report = value_of("Fon_Report_Interval");
         report && (*report < 1.0 || *report > 3600.0)) {
         return fail(violation("Fon_Report_Interval",
@@ -75,14 +70,12 @@ Status check_cross_constraints(const ConstraintValueLookup& value_of)
     return ok();
 }
 
-// Setzt einen Lookup vor die Regelpruefung: steht der Name im WriteSet,
-// gilt dessen Wert (Strings zaehlen als unbekannt, der Fallback wird dann
-// NICHT mehr gefragt); sonst der Fallback, und ohne Fallback "unbekannt".
+// If the name is in the WriteSet, its value applies — strings count as
+// unknown, and the fallback is then NOT consulted any more.
 Status check_cross_constraints(const DatapointWriteSet& changes,
                                const ConstraintValueLookup& fallback)
 {
     return check_cross_constraints(
-        // Lookup: WriteSet zuerst, sonst der Fallback.
         [&](std::string_view name) -> std::optional<double> {
             const auto it = changes.values().find(std::string(name));
             if (it != changes.values().end()) return numeric_of(it->second);

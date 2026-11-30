@@ -2,16 +2,15 @@
 // Copyright (c) 2026 Melowsyne Unipessoal Lda
 // Author: Sascha G. Eurich <se@melowsyne.com>
 //
-// Fehlernamen, Error::to_string und Fehlerfabriken.
+// Error names, Error::to_string and error factories.
 #include "fountainer/error.hpp"
 
 #include <utility>
 
 namespace fountainer {
 
-// Stabiler Kleinbuchstaben-Name der Domain fuer Logs und Error::to_string.
-// Der switch hat bewusst kein default, damit der Compiler bei einem neuen
-// Enum-Wert warnt; das return dahinter faengt nur ungueltige Casts ab.
+// The switch deliberately has no default so the compiler warns about a new
+// enum value; the return after it only catches invalid casts.
 std::string_view to_string(ErrorDomain domain) noexcept
 {
     switch (domain) {
@@ -33,9 +32,8 @@ std::string_view to_string(ErrorDomain domain) noexcept
     return "internal";
 }
 
-// Name des Fehlercodes in snake_case, gleiches Muster wie oben. Die Namen
-// folgen nicht ueberall dem Enumerator (ReadOnlyDatapoint -> "read_only",
-// ValueTooLong -> "too_long").
+// The names do not always follow the enumerator (ReadOnlyDatapoint ->
+// "read_only", ValueTooLong -> "too_long").
 std::string_view to_string(ErrorCode code) noexcept
 {
     switch (code) {
@@ -80,9 +78,7 @@ std::string_view to_string(ErrorCode code) noexcept
     return "internal";
 }
 
-// Einzeilige Darstellung "domain/code: message [op=..] [dp=..] [remote=..]".
-// Leere Message und nicht gesetzte optionale Felder entfallen; retryable
-// wird nicht ausgegeben.
+// Format: "domain/code: message [op=..] [dp=..] [remote=..]".
 std::string Error::to_string() const
 {
     std::string out(fountainer::to_string(domain));
@@ -100,9 +96,9 @@ std::string Error::to_string() const
 
 namespace {
 
-// Nur Domains, bei denen ein blinder Retry sinnvoll ist. Validation/
-// Configuration/Authentication bleiben bewusst false — sie brauchen eine
-// Aenderung durch die Anwendung.
+// Only domains where a blind retry makes sense. Validation/
+// Configuration/Authentication deliberately stay false — they need a
+// change by the application.
 bool default_retryable(ErrorDomain domain)
 {
     switch (domain) {
@@ -119,9 +115,9 @@ bool default_retryable(ErrorDomain domain)
 
 }  // namespace
 
-// Basisfabrik, auf der alle anderen aufbauen: setzt retryable aus der
-// Domain vor. Aufrufer mit besserem Wissen ueberschreiben das Feld danach
-// (z. B. der Transport bei temporaeren TLS-/WebSocket-Fehlern).
+// retryable is preset from the domain; callers that know better
+// overwrite the field afterwards (e.g. the transport for temporary
+// TLS/WebSocket errors).
 Error make_error(ErrorDomain domain, ErrorCode code, std::string message)
 {
     Error e;
@@ -132,14 +128,13 @@ Error make_error(ErrorDomain domain, ErrorCode code, std::string message)
     return e;
 }
 
-// Kurzform fuer Domain Configuration (nie retryable).
 Error config_error(ErrorCode code, std::string message)
 {
     return make_error(ErrorDomain::Configuration, code, std::move(message));
 }
 
-// Domain Validation; der Datenpunktname wird nur gesetzt, wenn er nicht
-// leer ist, damit to_string() kein leeres "[dp=]" ausgibt.
+// The datapoint name is only set if it is non-empty so that to_string()
+// does not print an empty "[dp=]".
 Error validation_error(ErrorCode code, std::string message,
                        std::string datapoint)
 {
@@ -148,10 +143,6 @@ Error validation_error(ErrorCode code, std::string message,
     return e;
 }
 
-// Die drei folgenden Fabriken beschreiben das Ende eines offenen Requests
-// mit festem Text; operation nennt den betroffenen Request.
-
-// Keine Antwort innerhalb der Request-Frist; ueber die Domain retryable.
 Error timeout_error(std::string operation)
 {
     Error e = make_error(ErrorDomain::Timeout, ErrorCode::RequestTimeout,
@@ -160,8 +151,6 @@ Error timeout_error(std::string operation)
     return e;
 }
 
-// Verbindung ging verloren, waehrend der Request auf Antwort wartete;
-// ueber die Domain retryable.
 Error disconnected_error(std::string operation)
 {
     Error e = make_error(ErrorDomain::Disconnected, ErrorCode::Disconnected,
@@ -170,8 +159,6 @@ Error disconnected_error(std::string operation)
     return e;
 }
 
-// Abbruch durch die Anwendung selbst (z. B. disconnect() waehrend eines
-// laufenden connect()); nicht retryable.
 Error cancelled_error(std::string operation)
 {
     Error e = make_error(ErrorDomain::Cancelled, ErrorCode::Cancelled,
@@ -180,14 +167,11 @@ Error cancelled_error(std::string operation)
     return e;
 }
 
-// Kurzform fuer Domain Protocol (nicht retryable).
 Error protocol_error(ErrorCode code, std::string message)
 {
     return make_error(ErrorDomain::Protocol, code, std::move(message));
 }
 
-// Domain und Code Internal: Fehlbenutzung oder verletzte Annahme der
-// Bibliothek selbst, nicht retryable.
 Error internal_error(std::string message)
 {
     return make_error(ErrorDomain::Internal, ErrorCode::Internal,

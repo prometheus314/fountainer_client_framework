@@ -2,8 +2,8 @@
 // Copyright (c) 2026 Melowsyne Unipessoal Lda
 // Author: Sascha G. Eurich <se@melowsyne.com>
 //
-// Implementierung des RequestDispatchers: Queue, Prioritaeten, Rate-Budget,
-// Deadlines.
+// Implementation of the RequestDispatcher: queue, priorities, rate budget,
+// deadlines.
 #include "fountainer/protocol/dispatcher.hpp"
 
 #include <algorithm>
@@ -13,8 +13,8 @@
 
 namespace fountainer::protocol {
 
-// Der Token-Bucket startet voll (burst), damit die ersten Requests nach dem
-// Start ohne Wartezeit hinausgehen.
+// The token bucket starts full (burst) so the first requests after start
+// go out without waiting.
 RequestDispatcher::RequestDispatcher(EncodeAndSend send, RateBudget budget,
                                      std::chrono::milliseconds default_timeout)
     : send_(std::move(send)),
@@ -24,21 +24,16 @@ RequestDispatcher::RequestDispatcher(EncodeAndSend send, RateBudget budget,
 {
 }
 
-// Empfaenger fuer nicht-fatale Auffaelligkeiten (verspaetete Antwort,
-// unerwarteter Antworttyp); ohne Handler entfallen diese Meldungen.
 void RequestDispatcher::set_warning_handler(WarningHandler handler)
 {
     warning_ = std::move(handler);
 }
 
-// Liefert ein Ergebnis an alle Handler eines Requests (mehrere nach
-// Coalescing) und leert die Liste — so kann kein Handler zweimal gerufen
-// werden. Leere Handler werden uebersprungen.
 void RequestDispatcher::complete(std::vector<ResponseHandler>& handlers,
                                  const Result<nlohmann::json>& result)
 {
-    // Kopie ziehen und leeren, BEVOR gerufen wird: ein Handler darf im
-    // Callback neue Requests absetzen.
+    // Take a copy and clear BEFORE calling: a handler may submit new
+    // requests in the callback.
     auto taken = std::move(handlers);
     handlers.clear();
     for (auto& handler : taken) {
@@ -46,25 +41,22 @@ void RequestDispatcher::complete(std::vector<ResponseHandler>& handlers,
     }
 }
 
-// Request einreihen (oder mit einem wartenden gleichen coalesce_key
-// zusammenlegen) und sofort im Rahmen des Budgets senden.
 void RequestDispatcher::submit(RequestSpec spec, ResponseHandler handler,
                                TimePoint now)
 {
     metrics_.submitted++;
     const auto timeout = spec.timeout.value_or(default_timeout_);
 
-    // Coalescing: identische, noch nicht gesendete Anfrage anhaengen statt
-    // eine zweite zu erzeugen (Konzept §13.7).
+    // Coalescing: attach to an identical, not yet sent request instead of
+    // creating a second one (concept §13.7).
     if (!spec.coalesce_key.empty()) {
-        // Wartender Request mit demselben Schluessel?
         const auto it = std::find_if(
             queue_.begin(), queue_.end(), [&](const Waiting& waiting) {
                 return waiting.spec.coalesce_key == spec.coalesce_key;
             });
         if (it != queue_.end()) {
             it->handlers.push_back(std::move(handler));
-            // Die dringendere Prioritaet gewinnt.
+            // The more urgent priority wins.
             if (spec.priority < it->spec.priority) it->spec.priority = spec.priority;
             it->deadline = std::max(it->deadline, now + timeout);
             metrics_.coalesced++;
@@ -72,8 +64,8 @@ void RequestDispatcher::submit(RequestSpec spec, ResponseHandler handler,
         }
     }
 
-    // Neuer Eintrag; die Sequenznummer haelt die FIFO-Reihenfolge innerhalb
-    // einer Prioritaet fest.
+    // New entry; the sequence number records the FIFO order within a
+    // priority.
     Waiting waiting;
     waiting.deadline = now + timeout;
     waiting.sequence = ++sequence_;
@@ -81,13 +73,11 @@ void RequestDispatcher::submit(RequestSpec spec, ResponseHandler handler,
     waiting.spec = std::move(spec);
     queue_.push_back(std::move(waiting));
 
-    // Sofort versuchen — bei freiem Budget kostet ein Request keine Latenz.
+    // Try immediately — with budget available a request costs no latency.
     tick(now);
 }
 
-// Token-Bucket nachfuellen: pro vergangener Sekunde requests_per_second
-// Tokens, gedeckelt auf burst. Der erste Aufruf setzt nur den Zeitanker;
-// eine nicht fortgeschrittene Uhr aendert nichts.
+// The first call only sets the time anchor.
 void RequestDispatcher::refill(TimePoint now)
 {
     if (!refill_initialised_) {
@@ -102,30 +92,25 @@ void RequestDispatcher::refill(TimePoint now)
                        tokens_ + elapsed * budget_.requests_per_second);
 }
 
-// Sendet wartende Requests strikt nach Prioritaet (FIFO je Stufe), solange
-// Tokens und max_in_flight es erlauben; reentrant-sicher ueber draining_.
 void RequestDispatcher::drain()
 {
     if (!sending_enabled_ || draining_) return;
 
-    // Ein Handler darf im Callback neue Requests absetzen; der aeussere
-    // drain() raeumt sie danach ab (kein rekursives Senden).
+    // A handler may submit new requests in the callback; the outer
+    // drain() clears them afterwards (no recursive sending).
     draining_ = true;
-    // Setzt draining_ auf jedem Weg aus der Funktion zurueck (auch bei
-    // einer Exception aus send_ oder einem Handler).
     struct Guard {
         bool& flag;
         ~Guard() { flag = false; }
     } guard{draining_};
 
     while (!queue_.empty() && pending_.size() < budget_.max_in_flight) {
-        // Budget erschoepft: der Rest wartet auf den naechsten tick().
         if (tokens_ < 1.0) {
             metrics_.rate_limit_deferrals++;
             return;
         }
 
-        // Strikte Prioritaet, innerhalb einer Prioritaet FIFO.
+        // Strict priority, FIFO within a priority.
         const auto next = std::min_element(
             queue_.begin(), queue_.end(), [](const Waiting& a, const Waiting& b) {
                 if (a.spec.priority != b.spec.priority) {
@@ -137,9 +122,9 @@ void RequestDispatcher::drain()
         Waiting waiting = std::move(*next);
         queue_.erase(next);
 
-        // Sendefehler (nicht verbunden, Frame zu gross, ...) gehen sofort
-        // an die Handler; es wird kein Token verbraucht und kein Retry
-        // versucht.
+        // Send errors (not connected, frame too large, ...) go to the
+        // handlers immediately; no token is consumed and no retry is
+        // attempted.
         auto sent = send_(waiting.spec);
         if (!sent) {
             metrics_.send_failures++;
@@ -148,38 +133,35 @@ void RequestDispatcher::drain()
             continue;
         }
 
-        // Gesendet: unter der gelieferten msg_id als offen vormerken.
         tokens_ -= 1.0;
         metrics_.sent++;
         Pending pending;
         pending.type = waiting.spec.type;
         pending.handlers = std::move(waiting.handlers);
-        // Die Deadline bleibt das Gesamtbudget ab submit(); eine Wartezeit
-        // in der Queue verlaengert sie NICHT (die Anwendung hat eine
-        // Antwortzeit zugesagt bekommen, keine Sendezeit).
+        // The deadline remains the total budget from submit() on; waiting
+        // in the queue does NOT extend it (the application was promised a
+        // response time, not a send time).
         pending.deadline = waiting.deadline;
         pending_.emplace(std::move(*sent), std::move(pending));
     }
 }
 
-// Deadlines wartender und offener Requests pruefen (Timeout-Fehler),
-// danach Tokens nachfuellen und weiter senden.
 void RequestDispatcher::tick(TimePoint now)
 {
     refill(now);
 
-    // Abgelaufene Eintraege ZUERST aus beiden Containern nehmen und die
-    // Handler erst danach rufen: ein Timeout-Handler darf neue Requests
-    // absetzen, und submit() ruft tick() rekursiv auf. Liefen die Handler
-    // schon waehrend der Iteration, saehe der verschachtelte tick() den
-    // Eintrag erneut bzw. entwertete die Iteratoren der aeusseren Schleife.
+    // Take expired entries out of both containers FIRST and only then call
+    // the handlers: a timeout handler may submit new requests, and submit()
+    // calls tick() recursively. If the handlers already ran during the
+    // iteration, the nested tick() would see the entry again or invalidate
+    // the iterators of the outer loop.
     struct Expired {
         std::string type;
         std::vector<ResponseHandler> handlers;
     };
     std::vector<Expired> expired;
 
-    // 1) Wartende Requests, deren Budget schon vor dem Senden abgelaufen ist.
+    // 1) Waiting requests whose budget expired before they were even sent.
     for (auto it = queue_.begin(); it != queue_.end();) {
         if (it->deadline <= now) {
             expired.push_back({it->spec.type, std::move(it->handlers)});
@@ -189,7 +171,7 @@ void RequestDispatcher::tick(TimePoint now)
         }
     }
 
-    // 2) Offene Requests ohne Antwort.
+    // 2) Open requests without a response.
     for (auto it = pending_.begin(); it != pending_.end();) {
         if (it->second.deadline <= now) {
             expired.push_back(
@@ -200,7 +182,7 @@ void RequestDispatcher::tick(TimePoint now)
         }
     }
 
-    // 3) Jetzt erst melden; beide Container sind konsistent.
+    // 3) Only now report; both containers are consistent.
     metrics_.timeouts += expired.size();
     for (auto& entry : expired) {
         const Result<nlohmann::json> failure{
@@ -211,8 +193,6 @@ void RequestDispatcher::tick(TimePoint now)
     drain();
 }
 
-// Korrelation ueber in_reply_to; ein unerlaubter Antworttyp laesst den
-// Request mit UnexpectedResponseType scheitern.
 bool RequestDispatcher::on_message(const nlohmann::json& message)
 {
     const std::string in_reply_to = message.value("in_reply_to", std::string{});
@@ -220,27 +200,27 @@ bool RequestDispatcher::on_message(const nlohmann::json& message)
 
     const auto it = pending_.find(in_reply_to);
     if (it == pending_.end()) {
-        // Verspaeteter Nachzuegler nach einem Timeout — kein Fehler, aber
-        // sichtbar machen.
+        // Late straggler after a timeout — not an error, but make it
+        // visible.
         if (warning_) {
             warning_("response for an unknown or expired request",
                      message.value("type", std::string{}));
         }
-        return true;   // konsumiert: es ist definitiv kein spontanes Ereignis
+        return true;   // consumed: it is definitely not a spontaneous event
     }
 
     const std::string type = message.value("type", std::string{});
     const MessageMeta* request_meta = find_meta(it->second.type);
 
-    // Eintrag entfernen, BEVOR die Handler laufen: sie duerfen neue
-    // Requests absetzen, und eine doppelte Antwort findet nichts mehr.
+    // Remove the entry BEFORE the handlers run: they may submit new
+    // requests, and a duplicate response no longer finds anything.
     auto handlers = std::move(it->second.handlers);
     const std::string request_type = it->second.type;
     pending_.erase(it);
 
     if (request_meta != nullptr && !request_meta->accepts_response(type)) {
-        // Antworttyp wird erzwungen (Konzept §4 D) — sonst laufen falsch
-        // korrelierte Nachrichten unbemerkt in die Domaenenschicht.
+        // The response type is enforced (concept §4 D) — otherwise wrongly
+        // correlated messages slip into the domain layer unnoticed.
         metrics_.unexpected_responses++;
         if (warning_) warning_("unexpected response type for " + request_type, type);
         Error error = protocol_error(ErrorCode::UnexpectedResponseType,
@@ -252,18 +232,16 @@ bool RequestDispatcher::on_message(const nlohmann::json& message)
         return true;
     }
 
-    // Erfolg heisst nur "Antwort passenden Typs empfangen" — auch ein
-    // status "rejected" des Geraets kommt hier als Erfolg an.
+    // Success only means "response of the matching type received" — a
+    // status "rejected" from the device also arrives here as success.
     metrics_.completed++;
     const Result<nlohmann::json> success{message};
     complete(handlers, success);
     return true;
 }
 
-// Beendet alle offenen und wartenden Requests mit demselben Fehler
-// (Verbindungsabbruch, Session-Abbruch). Beide Container werden vorher
-// geleert, damit Handler gefahrlos neue Requests einreihen koennen; diese
-// sind vom Fehler nicht mehr betroffen.
+// Both containers are cleared first so handlers can safely queue new
+// requests; these are no longer affected by the error.
 void RequestDispatcher::fail_all(const Error& error)
 {
     auto pending = std::exchange(pending_, {});
@@ -281,8 +259,6 @@ void RequestDispatcher::fail_all(const Error& error)
     }
 }
 
-// Momentaufnahme der Zaehler; in_flight und queued werden beim Abruf aus
-// den aktuellen Containergroessen ergaenzt.
 DispatcherMetrics RequestDispatcher::metrics() const
 {
     DispatcherMetrics out = metrics_;

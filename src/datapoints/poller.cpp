@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Melowsyne Unipessoal Lda
 // Author: Sascha G. Eurich <se@melowsyne.com>
 //
-// Implementierung des DatapointPollers: Zeitraster, Coalescing, Keepalive.
+// Implementation of the DatapointPoller: time grid, coalescing, keepalive.
 #include "fountainer/datapoints/poller.hpp"
 
 #include <algorithm>
@@ -14,62 +14,51 @@ namespace fountainer {
 
 namespace {
 
-// Logger-Kategorie aller Meldungen dieser Datei.
 constexpr const char* kLogCat = "POLLER";
 
-// Ein dp_read-Request muss unter dem 4096-B-Framelimit bleiben; Envelope,
-// Signatur und JSON-Overhead brauchen Platz. Bei Namen bis 25 Zeichen sind
-// 100 Namen ≈ 2,8 KB — 100 als Obergrenze ist konservativ und reicht fuer
-// den vollen Katalog in einem Zyklus fast immer.
+// A dp_read request must stay below the 4096 B frame limit; with names of
+// up to 25 characters, 100 names ≈ 2.8 KB — conservative, and almost
+// always enough for the full catalog in one cycle.
 constexpr std::size_t kMaxNamesPerRequest = 100;
 
 }  // namespace
 
-// Gesamter Zustand des Pollers. Alles ausser manager ist durch mutex
-// geschuetzt: konfiguriert wird von Anwendungs-Threads, tick() und die
-// Antwort-Callbacks laufen auf dem IO-Thread.
+// Everything except manager is protected by mutex: configuration comes
+// from application threads, tick() and the response callbacks run on the
+// IO thread.
 struct DatapointPoller::Impl {
-    // Fuehrt die dp_read-Requests aus; muss den Poller ueberleben.
     DatapointManager& manager;
 
-    // Zeitplan eines Datenpunkts. Fuer once-Eintraege sind interval und
-    // next_due bedeutungslos.
+    // For once entries interval and next_due are meaningless.
     struct Entry {
         std::chrono::milliseconds interval{};
-        // Naechster Rasterpunkt, an dem der Punkt faellig wird.
         TimePoint next_due{};
-        // Ein Request fuer diesen Punkt ist unterwegs (dann kein zweiter).
+        // A request for this point is in flight (then no second one).
         bool in_flight = false;
-        bool once = false;       // OnConnect: einmal pro (Re-)Start
-        // once-Punkt wurde in diesem Lauf bereits angefragt (gesetzt beim
-        // Absenden, nicht erst bei erfolgreicher Antwort).
+        bool once = false;       // OnConnect: once per (re)start
+        // Set on sending, not only on a successful response.
         bool once_done = false;
     };
 
     mutable std::mutex mutex;
-    // Zeitplan je Datenpunktname.
     std::map<std::string, Entry> entries;
-    // Intervalle der Poll-Klassen, von start_defaults() ausgewertet.
     std::map<PollClass, std::chrono::milliseconds> class_intervals = {
         {PollClass::Realtime, std::chrono::milliseconds(1000)},
         {PollClass::Status, std::chrono::milliseconds(5000)},
         {PollClass::Config, std::chrono::milliseconds(60000)},
     };
-    // Sendepause, nach der ein Keepalive erzeugt wird (0 = aus).
     std::chrono::seconds keepalive{240};
-    // running = gestartet, paused = voruebergehend angehalten; gepollt wird
-    // nur bei running && !paused.
+    // Polling only happens when running && !paused.
     bool running = false;
     bool paused = false;
-    bool raster_dirty = true;   // Raster nach start()/resume()/reconnect neu
-    // Zaehler fuer Diagnose; nur unter mutex aendern (stats() liest parallel).
+    bool raster_dirty = true;   // rebuild grid after start()/resume()/reconnect
+    // Diagnostic counters; modify only under mutex (stats() reads in parallel).
     PollStats stats{};
 
     explicit Impl(DatapointManager& m) : manager(m) {}
 
-    // Raster neu aufsetzen: alle Punkte sofort faellig, once-Punkte wieder
-    // offen. Aufrufer muss mutex halten. in_flight wird ebenfalls geloescht —
-    // Antworten noch laufender Requests setzen es spaeter nur erneut zurueck.
+    // Caller must hold mutex. in_flight is cleared as well — responses to
+    // requests still in flight merely reset it again later.
     void reset_raster(TimePoint now)
     {
         for (auto& [name, entry] : entries) {
@@ -81,12 +70,9 @@ struct DatapointPoller::Impl {
         raster_dirty = false;
     }
 
-    // True, wenn tatsaechlich gepollt wird (gestartet und nicht pausiert).
-    // Aufrufer muss mutex halten.
+    // Caller must hold mutex (applies to all helpers up to collect_due()).
     bool active() const { return running && !paused; }
 
-    // Eintrag zyklisch planen bzw. sein Intervall aendern; ein bisheriger
-    // once-Eintrag wird zum zyklischen. Aufrufer muss mutex halten.
     void schedule_cyclic(std::string name, std::chrono::milliseconds interval)
     {
         auto& entry = entries[std::move(name)];
@@ -94,8 +80,6 @@ struct DatapointPoller::Impl {
         entry.once = false;
     }
 
-    // Eintrag als Einmal-Lesung planen (wieder offen). Aufrufer muss mutex
-    // halten.
     void schedule_once(std::string name)
     {
         auto& entry = entries[std::move(name)];
@@ -103,9 +87,8 @@ struct DatapointPoller::Impl {
         entry.once_done = false;
     }
 
-    // Faelligen Punkt in die Sendeliste aufnehmen und als unterwegs
-    // markieren. Laeuft sein voriger Read noch, wird er ausgelassen und
-    // gezaehlt — kein Aufstauen (§13.7): der laufende Request deckt den Wert.
+    // If the previous read is still running, the point is skipped and
+    // counted — no backlog (§13.7): the running request covers the value.
     void claim(const std::string& name, Entry& entry, std::vector<std::string>& due)
     {
         if (entry.in_flight) {
@@ -116,11 +99,9 @@ struct DatapointPoller::Impl {
         entry.in_flight = true;
     }
 
-    // Naechsten Rasterpunkt eines soeben faelligen zyklischen Eintrags
-    // bestimmen. Die Deadline kommt aus dem RASTER, nicht aus now;
-    // verpasste Zyklen werden gezaehlt und uebersprungen statt nachgeholt
-    // (§13.8). Intervall <= 0 heisst "bei jedem Tick" (und vermeidet die
-    // Division durch 0).
+    // The deadline comes from the GRID, not from now; missed cycles are
+    // counted and skipped rather than caught up (§13.8). Interval <= 0
+    // means "on every tick" (and avoids the division by 0).
     TimePoint advance(const Entry& entry, TimePoint now)
     {
         if (entry.interval <= std::chrono::milliseconds::zero()) return now;
@@ -131,14 +112,11 @@ struct DatapointPoller::Impl {
         return entry.next_due + (skipped + 1) * entry.interval;
     }
 
-    // Phase 1 eines Ticks: alle jetzt faelligen Namen einsammeln, als
-    // unterwegs markieren und die Deadlines fortschreiben. Aufrufer muss
-    // mutex halten.
     std::vector<std::string> collect_due(TimePoint now)
     {
         std::vector<std::string> due;
         for (auto& [name, entry] : entries) {
-            // Einmal-Punkte: genau ein Versuch pro Rasterneustart.
+            // One-shot points: exactly one attempt per grid restart.
             if (entry.once) {
                 if (!entry.once_done && !entry.in_flight) {
                     due.push_back(name);
@@ -154,9 +132,8 @@ struct DatapointPoller::Impl {
         return due;
     }
 
-    // Antwort eines Poll-Requests: die Punkte des Blocks wieder freigeben
-    // (in_flight = false), egal ob erfolgreich; zwischenzeitlich entfernte
-    // Namen werden uebergangen. Fehler werden gezaehlt und geloggt.
+    // Releases the points again, successful or not; names removed in the
+    // meantime are skipped.
     void on_poll_response(const std::vector<std::string>& names,
                           const Result<DatapointSnapshot>& result)
     {
@@ -172,23 +149,19 @@ struct DatapointPoller::Impl {
     }
 };
 
-// Legt den Zustand an; der Poller ist danach gestoppt und ohne Eintraege.
 DatapointPoller::DatapointPoller(DatapointManager& manager)
     : impl_(std::make_unique<Impl>(manager))
 {
 }
 
-// Hier definiert, weil Impl erst in dieser Datei vollstaendig ist. Laufende
-// Requests werden nicht abgebrochen.
+// Defined here because Impl is only complete in this file.
 DatapointPoller::~DatapointPoller() = default;
 
-// Dynamische Variante von every(): prueft die Namen gegen den Katalog und
-// traegt sie dann einzeln ueber add() ein (jeweils eigener Lock).
 Status DatapointPoller::every(std::chrono::milliseconds interval,
                               const std::vector<std::string>& names)
 {
-    // Erst alle Namen pruefen, dann eintragen: ein Fehler laesst den
-    // Zeitplan unveraendert (keine halb uebernommene Liste).
+    // Check all names first, then enter them: an error leaves the
+    // schedule unchanged (no half-applied list).
     for (const auto& name : names) {
         const DatapointDescriptor* descriptor = catalog::find(name);
         if (descriptor == nullptr) {
@@ -204,9 +177,8 @@ Status DatapointPoller::every(std::chrono::milliseconds interval,
     return ok();
 }
 
-// Traegt einen Punkt zyklisch ein oder aendert sein Intervall; ein
-// bisheriger once-Eintrag wird zum zyklischen. Markiert das Raster als
-// veraltet — beim naechsten Tick werden dadurch ALLE Punkte sofort faellig.
+// Marks the grid as stale — on the next tick this makes ALL points due
+// immediately.
 void DatapointPoller::add(std::string name, std::chrono::milliseconds interval)
 {
     std::lock_guard lock(impl_->mutex);
@@ -214,8 +186,6 @@ void DatapointPoller::add(std::string name, std::chrono::milliseconds interval)
     impl_->raster_dirty = true;
 }
 
-// Traegt einen Punkt als Einmal-Lesung ein (bzw. stellt einen zyklischen
-// darauf um) und setzt ebenfalls das Raster zurueck.
 void DatapointPoller::add_once(std::string name)
 {
     std::lock_guard lock(impl_->mutex);
@@ -223,17 +193,14 @@ void DatapointPoller::add_once(std::string name)
     impl_->raster_dirty = true;
 }
 
-// Nimmt den Punkt aus dem Zeitplan; unbekannte Namen sind ein No-op. Eine
-// noch ausstehende Antwort findet den Eintrag dann nicht mehr und ignoriert
-// ihn. Das Raster der uebrigen Punkte bleibt unveraendert.
+// A response still pending then no longer finds the entry and ignores
+// it.
 void DatapointPoller::remove(const std::string& name)
 {
     std::lock_guard lock(impl_->mutex);
     impl_->entries.erase(name);
 }
 
-// Aendert nur die Klassentabelle; bestehende Eintraege behalten ihr
-// Intervall, bis start_defaults() sie neu aus der Tabelle befuellt.
 void DatapointPoller::set_class_interval(PollClass poll_class,
                                          std::chrono::milliseconds interval)
 {
@@ -241,17 +208,15 @@ void DatapointPoller::set_class_interval(PollClass poll_class,
     impl_->class_intervals[poll_class] = interval;
 }
 
-// Setzt die Keepalive-Schwelle; wirkt ab dem naechsten Tick, 0 schaltet ab.
 void DatapointPoller::set_keepalive(std::chrono::seconds interval)
 {
     std::lock_guard lock(impl_->mutex);
     impl_->keepalive = interval;
 }
 
-// Befuellt den Zeitplan aus den Poll-Klassen des Katalogs und startet.
-// Bereits vorhandene Eintraege gleichen Namens werden ueberschrieben (auch
-// von Hand gesetzte Intervalle), Disabled-Punkte bleiben unberuehrt. Der
-// Lock wird vor start() freigegeben, weil start() ihn selbst nimmt.
+// Overwrites existing entries of the same name (including manually set
+// intervals). The lock is released before start() because start() takes
+// it itself.
 void DatapointPoller::start_defaults()
 {
     {
@@ -274,8 +239,8 @@ void DatapointPoller::start_defaults()
     start();
 }
 
-// Schaltet das Polling ein und hebt eine Pause auf. Sendet selbst nichts:
-// der naechste tick() setzt das Raster neu auf und liest alles einmal.
+// Sends nothing itself: the next tick() rebuilds the grid and reads
+// everything once.
 void DatapointPoller::start()
 {
     std::lock_guard lock(impl_->mutex);
@@ -284,17 +249,14 @@ void DatapointPoller::start()
     impl_->raster_dirty = true;
 }
 
-// Haelt an, ohne Eintraege anzufassen; laufende Requests kommen noch an.
-// Waehrend der Pause entfaellt auch der Keepalive.
 void DatapointPoller::pause()
 {
     std::lock_guard lock(impl_->mutex);
     impl_->paused = true;
 }
 
-// Hebt die Pause auf und setzt das Raster neu (alles sofort faellig, damit
-// die waehrend der Pause verpassten Zyklen nicht als verpasst zaehlen).
-// Startet einen gestoppten Poller NICHT.
+// New grid so the cycles missed during the pause do not count as missed.
+// Does NOT start a stopped poller.
 void DatapointPoller::resume()
 {
     std::lock_guard lock(impl_->mutex);
@@ -302,41 +264,33 @@ void DatapointPoller::resume()
     impl_->raster_dirty = true;
 }
 
-// Schaltet das Polling ab; Zeitplan und Statistik bleiben erhalten, das
-// paused-Flag ebenfalls (erst start() loescht es).
+// The paused flag is kept (only start() clears it).
 void DatapointPoller::stop()
 {
     std::lock_guard lock(impl_->mutex);
     impl_->running = false;
 }
 
-// True nur, wenn tatsaechlich gepollt wird (gestartet und nicht pausiert).
 bool DatapointPoller::running() const noexcept
 {
     std::lock_guard lock(impl_->mutex);
     return impl_->active();
 }
 
-// Nach einem Reconnect ist der alte Zeitplan wertlos: Raster als veraltet
-// markieren, der naechste tick() liest dann alles neu. Aendert running/
-// paused nicht.
 void DatapointPoller::on_reconnected()
 {
     std::lock_guard lock(impl_->mutex);
-    impl_->raster_dirty = true;   // once-Punkte werden erneut gelesen
+    impl_->raster_dirty = true;   // once points are read again
 }
 
-// Konsistente Kopie der Zaehler unter dem Lock (von jedem Thread aus).
 PollStats DatapointPoller::stats() const
 {
     std::lock_guard lock(impl_->mutex);
     return impl_->stats;
 }
 
-// Fruehester Faelligkeitszeitpunkt aller Eintraege. Bei veraltetem Raster
-// ist das now (der naechste Tick setzt neu auf); erledigte once-Punkte
-// zaehlen nicht. Die Keepalive-Frist geht hier NICHT ein. Gestoppt oder
-// pausiert: TimePoint::max().
+// With a stale grid this is now (the next tick rebuilds it). The
+// keepalive deadline is NOT taken into account here.
 DatapointPoller::TimePoint DatapointPoller::next_deadline(TimePoint now) const
 {
     std::lock_guard lock(impl_->mutex);
@@ -350,15 +304,13 @@ DatapointPoller::TimePoint DatapointPoller::next_deadline(TimePoint now) const
     return next;
 }
 
-// Herzstueck des Pollers (IO-Thread): faellige Punkte sammeln, Raster
-// fortschreiben, gebuendelt lesen; ohne faellige Punkte ggf. Keepalive.
 void DatapointPoller::tick(TimePoint now, TimePoint last_tx)
 {
     std::vector<std::string> due;
     bool need_keepalive = false;
 
-    // Phase 1 (unter dem Lock): faellige Namen einsammeln und Deadlines
-    // fortschreiben. Gesendet wird erst nach Freigabe des Locks.
+    // Under the lock only collect and advance deadlines; sending happens
+    // only after the lock is released.
     {
         std::lock_guard lock(impl_->mutex);
         if (!impl_->active()) return;
@@ -366,16 +318,15 @@ void DatapointPoller::tick(TimePoint now, TimePoint last_tx)
 
         due = impl_->collect_due(now);
 
-        // Fountain-Keepalive: nur wenn ohnehin nichts zu senden ist und die
-        // Session zu lange still war (§21.1).
+        // Fountain keepalive: only if there is nothing to send anyway and
+        // the session has been silent for too long (§21.1).
         if (due.empty() && impl_->keepalive.count() > 0 &&
             now - last_tx >= impl_->keepalive) {
             need_keepalive = true;
-            impl_->stats.keepalives++;   // unter dem Lock: stats() liest parallel
+            impl_->stats.keepalives++;   // under lock: stats() runs in parallel
         }
     }
 
-    // Phase 2 (ohne Lock): senden.
     if (need_keepalive) {
         send_keepalive();
         return;
@@ -383,14 +334,11 @@ void DatapointPoller::tick(TimePoint now, TimePoint last_tx)
     if (!due.empty()) send_poll_requests(due);
 }
 
-// Keepalive als gewoehnlicher dp_read (System_Uptime) mit Hintergrund-
-// prioritaet; das Ergebnis interessiert nur fuers Log.
 void DatapointPoller::send_keepalive()
 {
     impl_->manager.async_read(
         {"System_Uptime"}, DatapointSource::PeriodicPoll,
         protocol::OperationPriority::Background,
-        // Ergebnis nur loggen; der Wert landet ohnehin im Cache.
         [](Result<DatapointSnapshot> result) {
             if (!result) {
                 log::debug(kLogCat,
@@ -400,10 +348,8 @@ void DatapointPoller::send_keepalive()
         "keepalive");
 }
 
-// Coalescing (§13.4): alle faelligen Punkte in moeglichst wenige Requests
-// zu hoechstens kMaxNamesPerRequest Namen packen und die Statistik
-// fortschreiben. Nicht mit gehaltenem mutex rufen. Die Antwort-Lambda
-// haelt this — der Poller muss die Antwort ueberleben.
+// Coalescing (§13.4). Do not call with mutex held. The response lambda
+// holds this — the poller must outlive the response.
 void DatapointPoller::send_poll_requests(const std::vector<std::string>& due)
 {
     {
@@ -421,7 +367,6 @@ void DatapointPoller::send_poll_requests(const std::vector<std::string>& due)
 
         impl_->manager.async_read(
             chunk, DatapointSource::PeriodicPoll, protocol::OperationPriority::Polling,
-            // Antwort: Punkte des Blocks freigeben, Fehler zaehlen.
             [this, chunk](Result<DatapointSnapshot> result) {
                 impl_->on_poll_response(chunk, result);
             });

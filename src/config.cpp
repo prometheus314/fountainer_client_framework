@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Melowsyne Unipessoal Lda
 // Author: Sascha G. Eurich <se@melowsyne.com>
 //
-// Laden und Validieren der JSON-Konfiguration (load_config).
+// Loading and validating the JSON configuration (load_config).
 #include "fountainer/config.hpp"
 
 #include <filesystem>
@@ -17,9 +17,7 @@ namespace fountainer {
 
 namespace {
 
-// Wirft std::runtime_error, wenn der Pfad leer ist oder nicht existiert.
-// Nur Existenz, keine Lese- oder Inhaltspruefung; what ist der
-// Konfigurationsschluessel fuer die Meldung.
+// Existence only, no read or content check.
 void require_file(const std::string& path, const std::string& what)
 {
     if (path.empty()) {
@@ -30,9 +28,8 @@ void require_file(const std::string& path, const std::string& what)
     }
 }
 
-// Liest eine ganzzahlige Sekundenangabe; fehlt der Schluessel, gilt
-// fallback (der Default aus der Config-Struktur). Ein Wert vom falschen
-// JSON-Typ loest eine json::exception aus, die load_config() umsetzt.
+// A value of the wrong JSON type raises a json::exception, which
+// load_config() converts.
 std::chrono::seconds read_seconds(const nlohmann::json& json,
                                   const std::string& key,
                                   std::chrono::seconds fallback)
@@ -41,11 +38,8 @@ std::chrono::seconds read_seconds(const nlohmann::json& json,
         json.value(key, static_cast<std::int64_t>(fallback.count())));
 }
 
-// --- Validierung je Abschnitt -----------------------------------------------
-// Alle validate_*-Funktionen werfen beim ersten Verstoss std::runtime_error
-// mit dem betroffenen Konfigurationsschluessel.
-
-// Endpunkt: Host gesetzt, Port ungleich 0, absoluter WebSocket-Pfad.
+// All validate_* functions throw std::runtime_error on the first violation,
+// naming the offending configuration key.
 void validate_device(const DeviceConfig& device)
 {
     if (device.host.empty()) {
@@ -61,8 +55,6 @@ void validate_device(const DeviceConfig& device)
     }
 }
 
-// TLS: Dateien nur verlangen, wenn die jeweilige Funktion aktiv ist;
-// verify_hostname muss einer der drei bekannten Modi sein.
 void validate_tls(const TlsConfig& tls)
 {
     if (tls.verify_peer) {
@@ -80,8 +72,6 @@ void validate_tls(const TlsConfig& tls)
     }
 }
 
-// Zeitwerte: Timeouts positiv, Backoff-Obergrenze nicht unter dem
-// Startwert, Idle-Timeout darf 0 (aus) sein.
 void validate_connection(const ConnectionConfig& connection)
 {
     if (connection.connect_timeout <= std::chrono::seconds::zero()) {
@@ -100,8 +90,8 @@ void validate_connection(const ConnectionConfig& connection)
     }
 }
 
-// Log-Level hier hart pruefen — log::set_level() wuerde einen unbekannten
-// Namen stillschweigend ignorieren.
+// Check the log level strictly here — log::set_level() would silently
+// ignore an unknown name.
 void validate_logging(const LoggingConfig& logging)
 {
     const auto& level = logging.level;
@@ -113,8 +103,6 @@ void validate_logging(const LoggingConfig& logging)
     }
 }
 
-// Ein Sequenzschritt: bekannter Nachrichtentyp, Pause nicht negativ,
-// Antwort-Timeout positiv.
 void validate_step(const FountainStep& step)
 {
     if (protocol::find_meta(step.type) == nullptr) {
@@ -131,9 +119,6 @@ void validate_step(const FountainStep& step)
     }
 }
 
-// Fountain-Abschnitt: Identitaet, Schluesseldatei, Handshake-Timeout und
-// jeder Schritt der Sequenz. Ohne den Abschnitt (enabled = false) wird
-// nichts geprueft.
 void validate_fountain(const FountainConfig& fountain)
 {
     if (!fountain.enabled) return;
@@ -144,8 +129,8 @@ void validate_fountain(const FountainConfig& fountain)
     if (fountain.kid.empty()) {
         throw std::runtime_error("fountain.kid is missing");
     }
-    // Nur Existenz/Pfad hier; den INHALT prueft
-    // HmacCredentials::from_file() vor dem ersten Connect.
+    // Only existence/path here; the CONTENT is checked by
+    // HmacCredentials::from_file() before the first connect.
     require_file(fountain.hmac_key_file, "fountain.hmac_key_file");
     if (fountain.handshake_timeout <= std::chrono::seconds::zero()) {
         throw std::runtime_error("fountain.handshake_timeout_s must be > 0");
@@ -155,9 +140,8 @@ void validate_fountain(const FountainConfig& fountain)
     }
 }
 
-// Prueft die fertig gefuellte Config auf Plausibilitaet. Reihenfolge (und
-// damit der zuerst gemeldete Verstoss): device, tls, connection, logging,
-// fountain.
+// Order (and thus the violation reported first): device, tls,
+// connection, logging, fountain.
 void validate(const Config& config)
 {
     validate_device(config.device);
@@ -167,13 +151,9 @@ void validate(const Config& config)
     validate_fountain(config.fountain);
 }
 
-// --- Parsen je Abschnitt ----------------------------------------------------
-// Alle parse_*-Funktionen fuellen ihren Abschnitt aus dem JSON-Objekt;
-// fehlende Schluessel bekommen den Default. Ein Wert vom falschen JSON-Typ
-// loest eine json::exception aus, die load_config() umsetzt.
-
-// Abschnitt "device". Der Port wird erst als int gelesen und auf den
-// Bereich geprueft, damit der Cast auf uint16_t nichts abschneidet.
+// All parse_* functions fill missing keys with the default.
+// The port is first read as int and range-checked so that the cast to
+// uint16_t truncates nothing.
 void parse_device(const nlohmann::json& json, DeviceConfig& device)
 {
     device.host = json.value("host", "");
@@ -189,8 +169,8 @@ void parse_device(const nlohmann::json& json, DeviceConfig& device)
     device.subprotocol = json.value("websocket_subprotocol", "fountain");
 }
 
-// Abschnitt "tls". verify_hostname darf abwaertskompatibel auch ein
-// JSON-Bool sein, das auf "on"/"off" abgebildet wird.
+// For backward compatibility verify_hostname may also be a JSON bool, which
+// is mapped to "on"/"off".
 void parse_tls(const nlohmann::json& json, TlsConfig& tls)
 {
     tls.ca_file = json.value("ca_file", "");
@@ -209,7 +189,6 @@ void parse_tls(const nlohmann::json& json, TlsConfig& tls)
     }
 }
 
-// Abschnitt "connection": Reconnect-Schalter und Zeitwerte in Sekunden.
 void parse_connection(const nlohmann::json& json, ConnectionConfig& connection)
 {
     connection.auto_reconnect = json.value("auto_reconnect", true);
@@ -223,8 +202,6 @@ void parse_connection(const nlohmann::json& json, ConnectionConfig& connection)
         read_seconds(json, "idle_timeout_s", connection.idle_timeout);
 }
 
-// Ein Eintrag von "fountain.sequence"; der Typ wird erst in validate_step()
-// geprueft.
 FountainStep parse_step(const nlohmann::json& json)
 {
     FountainStep step;
@@ -235,8 +212,7 @@ FountainStep parse_step(const nlohmann::json& json)
     return step;
 }
 
-// Abschnitt "fountain". Allein sein Vorhandensein schaltet Fountain ein
-// (enabled = true); die Nachrichtenfolge "sequence" ist optional.
+// The mere presence of the section enables Fountain.
 void parse_fountain(const nlohmann::json& json, FountainConfig& fountain)
 {
     fountain.enabled = true;
@@ -255,9 +231,6 @@ void parse_fountain(const nlohmann::json& json, FountainConfig& fountain)
     }
 }
 
-// Verteilt das Wurzelobjekt auf die Abschnitte. Jeder Abschnitt ist
-// optional; fehlt er, bleiben die Defaults der Config-Struktur stehen
-// (validate() bemaengelt dann z. B. den fehlenden Host).
 Config parse_config(const nlohmann::json& json)
 {
     Config config;
@@ -277,8 +250,6 @@ Config parse_config(const nlohmann::json& json)
 
 }  // namespace
 
-// JSON lesen (Kommentare erlaubt), Abschnitte parsen, dann validate();
-// JSON-Fehler werden in std::runtime_error mit Dateinamen umgesetzt.
 Config load_config(const std::string& path)
 {
     std::ifstream stream(path);
@@ -296,25 +267,25 @@ Config load_config(const std::string& path)
         throw std::runtime_error("invalid JSON in " + path + ": " + e.what());
     }
 
-    // Ausserhalb des try: Validierungsfehler sind bereits runtime_error und
-    // sollen nicht als "invalid JSON" umetikettiert werden.
+    // Outside the try: validation errors are already runtime_error and
+    // must not be relabelled as "invalid JSON".
     validate(config);
     return config;
 }
 
 namespace {
 
-// Heuristik fuer verify_hostname=auto: nur Ziffern und Punkte (IPv4) oder
-// ein Doppelpunkt (IPv6) gelten als IP-Adresse statt DNS-Name.
+// Heuristic for verify_hostname=auto: only digits and dots (IPv4) or a
+// colon (IPv6) count as an IP address rather than a DNS name.
 bool is_ip_literal(const std::string& host)
 {
     return host.find_first_not_of("0123456789.") == std::string::npos ||
            host.find(':') != std::string::npos;
 }
 
-// Uebersetzt tls.verify_hostname in die Identitaetspolicy: "off" und "auto"
-// bei einer IP-Adresse pruefen nur die Kette gegen die private CA
-// (DHCP-Geraete-IP ohne IP-SAN), sonst wird der DNS-Name mitgeprueft.
+// Translates tls.verify_hostname into the identity policy: "off", and
+// "auto" with an IP address, only check the chain against the private CA
+// (DHCP device IP without IP SAN); otherwise the DNS name is checked too.
 EndpointIdentityPolicy identity_policy(const Config& config)
 {
     const auto& mode = config.tls.verify_hostname;
@@ -334,8 +305,8 @@ Result<Client> make_client(const Config& config)
                                                 config.tls.client_cert_file,
                                                 config.tls.client_key_file, policy)
                    : TlsCredentials::server_only(config.tls.ca_file, policy);
-    // verify_peer=false schaltet die Zertifikatspruefung der Gegenstelle
-    // ganz ab — nur ueber die ausdruecklich "unsafe" benannte Option.
+    // verify_peer=false turns off certificate verification of the peer
+    // entirely — only via the option explicitly named "unsafe".
     if (!config.tls.verify_peer) {
         tls.set_unsafe_options(UnsafeTlsOptions{.disable_peer_verification = true});
     }

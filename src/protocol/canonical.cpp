@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Melowsyne Unipessoal Lda
 // Author: Sascha G. Eurich <se@melowsyne.com>
 //
-// Kanonische JSON-Serialisierung fuer die MAC-Berechnung.
+// Canonical JSON serialization for the MAC computation.
 #include "fountainer/protocol/canonical.hpp"
 
 #include <algorithm>
@@ -16,18 +16,16 @@ namespace fountainer::protocol {
 
 namespace {
 
-// Vorwaertsdeklaration; die rekursive Definition steht weiter unten.
 void serialize_into(const nlohmann::json& value, std::string& out);
 
 }  // namespace
 
-// Escaped den Inhalt eines JSON-Strings (ohne umschliessende
-// Anfuehrungszeichen). Muss byte-genau zur Gegenseite passen, sonst
-// stimmt der Body-Hash und damit die MAC nicht.
+// Must match the peer byte for byte, otherwise the body hash and with it
+// the MAC are wrong.
 std::string escape_json_string(std::string_view s)
 {
-    // Minimale Escapes wie Python ensure_ascii=False: nur ", \ und
-    // Steuerzeichen < 0x20 (mit den ueblichen Kurzformen). UTF-8 unveraendert.
+    // Minimal escapes like Python ensure_ascii=False: only ", \ and
+    // control characters < 0x20 (with the usual short forms). UTF-8 as is.
     std::string out;
     out.reserve(s.size() + 2);
     for (const char c : s) {
@@ -53,23 +51,19 @@ std::string escape_json_string(std::string_view s)
     return out;
 }
 
-// Kanonische Textform einer Gleitkommazahl: ganzzahlige Werte im
-// int64-Bereich ohne Nachkommateil, alle anderen in der kuerzesten
-// Darstellung, die beim Zuruecklesen exakt denselben double ergibt.
-// NaN/Inf sind in JSON nicht darstellbar und fuehren zu einer Exception.
 std::string canonical_number(double value)
 {
     if (!std::isfinite(value)) {
         throw std::runtime_error("canonical JSON: non-finite number");
     }
-    // cJSON-Regel des Geraets: integrale Doubles ohne Nachkommateil.
-    // Obergrenze exklusiv: 2^63 selbst passt nicht mehr in int64.
+    // The device's cJSON rule: integral doubles without a fractional part.
+    // Upper bound exclusive: 2^63 itself no longer fits into int64.
     if (value == std::trunc(value) &&
         value >= -9223372036854775808.0 && value < 9223372036854775808.0) {
         return std::to_string(static_cast<std::int64_t>(value));
     }
-    // Kuerzeste Round-Trip-Darstellung wie Python repr: 15, 16, dann 17
-    // signifikante Stellen probieren, bis strtod den Wert exakt liefert.
+    // Shortest round-trip representation like Python repr: try 15, 16,
+    // then 17 significant digits until strtod returns the value exactly.
     char buf[32];
     for (int precision = 15; precision <= 17; precision++) {
         std::snprintf(buf, sizeof buf, "%.*g", precision, value);
@@ -77,8 +71,8 @@ std::string canonical_number(double value)
             break;
         }
     }
-    // snprintf folgt der C-Locale der Anwendung: ein Dezimalkomma (de_DE)
-    // wuerde Body-Hash und MAC verfaelschen.
+    // snprintf follows the application's C locale: a decimal comma (de_DE)
+    // would corrupt body hash and MAC.
     std::string text(buf);
     std::replace(text.begin(), text.end(), ',', '.');
     return text;
@@ -86,9 +80,6 @@ std::string canonical_number(double value)
 
 namespace {
 
-// Haengt die kanonische Form von value an out an und steigt rekursiv in
-// Arrays und Objekte ab: keine Leerzeichen, Objekt-Keys sortiert, Zahlen
-// nach canonical_number(). Binaer- und verworfene Werte werfen.
 void serialize_into(const nlohmann::json& value, std::string& out)
 {
     using nlohmann::json;
@@ -127,8 +118,8 @@ void serialize_into(const nlohmann::json& value, std::string& out)
         break;
     }
     case json::value_t::object: {
-        // nlohmann::json (std::map) iteriert Keys lexikographisch — das IST
-        // die sort_keys-Ordnung (byteweise UTF-8 == Codepoint-Ordnung).
+        // nlohmann::json (std::map) iterates keys lexicographically — that
+        // IS the sort_keys order (bytewise UTF-8 == code point order).
         out += '{';
         bool first = true;
         for (auto it = value.begin(); it != value.end(); ++it) {
@@ -151,8 +142,6 @@ void serialize_into(const nlohmann::json& value, std::string& out)
 
 }  // namespace
 
-// Oeffentlicher Einstieg: serialisiert einen beliebigen JSON-Wert in die
-// kanonische Zeichenkette, ueber die der Body-Hash gebildet wird.
 std::string canonical_serialize(const nlohmann::json& value)
 {
     std::string out;

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Melowsyne Unipessoal Lda
 // Author: Sascha G. Eurich <se@melowsyne.com>
 //
-// Envelope-Aufbau einer Fountain-Wire-Nachricht.
+// Envelope construction for a Fountain wire message.
 #include "fountainer/protocol/envelope.hpp"
 
 #include <chrono>
@@ -12,8 +12,7 @@
 
 namespace fountainer::protocol {
 
-// Aktuelle Systemzeit (Wanduhr, nicht monoton) in Millisekunden seit der
-// Unix-Epoche — nur fuer den Zeitstempel "ts", nicht fuer Deadlines.
+// Wall clock, not monotonic — only for the "ts" timestamp, not for deadlines.
 std::int64_t now_ms()
 {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -21,11 +20,8 @@ std::int64_t now_ms()
         .count();
 }
 
-// Baut die unsignierte Wire-Nachricht: "v" (Wire-Version des Typs aus der
-// Nachrichtentabelle), "type", "ts", optional msg_id/in_reply_to, danach
-// die Body-Felder flach auf oberster Ebene. Ein Body-Feld mit dem Namen
-// eines Envelope-Felds ueberschreibt dieses; ein Body, der kein Objekt ist,
-// wird ignoriert. Wirft bei unbekanntem Typ.
+// Body fields lie flat at the top level; a body field with the name of an
+// envelope field overwrites it.
 nlohmann::json build_message(std::string_view name, const nlohmann::json& body,
                              const std::string& msg_id,
                              const std::string& in_reply_to, std::int64_t ts)

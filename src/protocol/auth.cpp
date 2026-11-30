@@ -2,8 +2,8 @@
 // Copyright (c) 2026 Melowsyne Unipessoal Lda
 // Author: Sascha G. Eurich <se@melowsyne.com>
 //
-// HMAC-SHA256-Nachrichtenauthentisierung (MAC-Eingabe, Signieren, Pruefen,
-// Key-Datei).
+// HMAC-SHA256 message authentication (MAC input, signing, verification,
+// key file).
 #include "fountainer/protocol/auth.hpp"
 
 #include <algorithm>
@@ -20,10 +20,9 @@ namespace fountainer::protocol {
 
 namespace {
 
-// ASCII Unit Separator: Trennzeichen zwischen den Feldern der MAC-Eingabe.
 constexpr char kUnitSeparator = '\x1f';
 
-// Envelope-Feld als String fuer den MAC-Input; fehlend/null -> "".
+// Envelope field as a string for the MAC input; missing/null -> "".
 std::string field_string(const nlohmann::json& msg, const char* key)
 {
     const auto it = msg.find(key);
@@ -33,7 +32,7 @@ std::string field_string(const nlohmann::json& msg, const char* key)
     if (it->is_string()) {
         return it->get<std::string>();
     }
-    // Reihenfolge wichtig: is_number_integer() ist auch fuer unsigned wahr.
+    // Order matters: is_number_integer() is also true for unsigned.
     if (it->is_number_unsigned()) {
         return std::to_string(it->get<std::uint64_t>());
     }
@@ -45,9 +44,7 @@ std::string field_string(const nlohmann::json& msg, const char* key)
 
 }  // namespace
 
-// Standard-Base64 mit Padding ueber OpenSSL. Der Puffer wird ein Byte
-// groesser angelegt, weil EVP_EncodeBlock ein NUL anhaengt; danach wird auf
-// die tatsaechliche Laenge gekuerzt.
+// The buffer is one byte larger because EVP_EncodeBlock appends a NUL.
 std::string base64_encode(const unsigned char* data, std::size_t len)
 {
     std::string out((len + 2) / 3 * 4 + 1, '\0');
@@ -58,9 +55,8 @@ std::string base64_encode(const unsigned char* data, std::size_t len)
     return out;
 }
 
-// Kopie der Nachricht ohne die Envelope-Felder (kEnvelopeFields, inklusive
-// "auth") — nur dieser Teil wird gehasht, sodass die Signatur sich nicht
-// selbst abdeckt. Liefert immer ein Objekt, notfalls ein leeres.
+// Only the part without envelope fields (including "auth") is hashed, so
+// the signature does not cover itself.
 nlohmann::json canonical_body(const nlohmann::json& msg)
 {
     nlohmann::json body = nlohmann::json::object();
@@ -75,9 +71,6 @@ nlohmann::json canonical_body(const nlohmann::json& msg)
     return body;
 }
 
-// SHA-256 ueber die kanonische Serialisierung des Bodys, als 64 kleine
-// Hex-Zeichen. Bindet den Nachrichteninhalt an die MAC (Feld "bhash").
-// Wirft, wenn die kanonische Serialisierung wirft.
 std::string body_hash_hex(const nlohmann::json& msg)
 {
     const std::string canon = canonical_serialize(canonical_body(msg));
@@ -94,11 +87,10 @@ std::string body_hash_hex(const nlohmann::json& msg)
     return out;
 }
 
-// MAC-Eingabe: 13 Felder mit 0x1F getrennt, Reihenfolge laut AUTH-CONTRACT.
 std::string mac_input(const nlohmann::json& msg, const AuthContext& ctx,
                       Direction dir, std::string_view kid, std::int64_t seq)
 {
-    // Reihenfolge (AUTH-CONTRACT D.1): v, type, direction, device_id, serial,
+    // Order (AUTH-CONTRACT D.1): v, type, direction, device_id, serial,
     // ts, msg_id, in_reply_to, kid, seq, server_nonce, client_nonce, bhash
     const std::string fields[13] = {
         field_string(msg, "v"),
@@ -125,28 +117,25 @@ std::string mac_input(const nlohmann::json& msg, const AuthContext& ctx,
     return raw;
 }
 
-// HMAC-SHA256 ueber die MAC-Eingabe; auf die Leitung gehen nur die ersten
-// 16 Bytes (128 Bit) als Base64, also 24 Zeichen.
+// Only the first 16 bytes (128 bits) go onto the wire, as Base64.
 std::string compute_mac(const std::vector<std::uint8_t>& key,
                         std::string_view raw)
 {
     unsigned char digest[EVP_MAX_MD_SIZE] = {};
     unsigned int digest_len = 0;
-    // Scheitert HMAC (z. B. leerer Schluessel), gibt es keine MAC: der leere
-    // String passt zu keiner gueltigen Signatur.
+    // If HMAC fails (e.g. empty key) there is no MAC: the empty string
+    // matches no valid signature.
     if (HMAC(EVP_sha256(), key.data(), static_cast<int>(key.size()),
              reinterpret_cast<const unsigned char*>(raw.data()), raw.size(),
              digest, &digest_len) == nullptr ||
         digest_len < 16) {
         return {};
     }
-    return base64_encode(digest, 16);   // erste 128 Bit
+    return base64_encode(digest, 16);   // first 128 bits
 }
 
-// Signiert die Nachricht mit Schluessel und kid des Kontexts und haengt
-// das "auth"-Objekt an. Muss als LETZTER Schritt erfolgen: jede spaetere
-// Aenderung an Envelope oder Body macht die MAC ungueltig. Den Zaehler seq
-// fuehrt der Aufrufer (streng steigend pro Richtung).
+// Must be the LAST step: any later change to envelope or body
+// invalidates the MAC.
 void sign(nlohmann::json& msg, const AuthContext& ctx, std::int64_t seq,
           Direction dir)
 {
@@ -155,7 +144,7 @@ void sign(nlohmann::json& msg, const AuthContext& ctx, std::int64_t seq,
                    {"mac", compute_mac(ctx.key, raw)}};
 }
 
-// Signatur pruefen (kid, seq-Format, MAC in konstanter Zeit); kein Replay-Check.
+// Constant-time MAC comparison; no replay check.
 VerifyResult verify(const nlohmann::json& msg, const AuthContext& ctx,
                     Direction dir)
 {
@@ -171,7 +160,6 @@ VerifyResult verify(const nlohmann::json& msg, const AuthContext& ctx,
     if (seq_it == auth_it->end() || !seq_it->is_number_integer()) {
         return {false, "bad_seq"};
     }
-    // MAC ueber die empfangene Nachricht neu berechnen und vergleichen.
     const std::int64_t seq = seq_it->get<std::int64_t>();
     const std::string raw = mac_input(msg, ctx, dir, kid, seq);
     const std::string expected = compute_mac(ctx.key, raw);

@@ -2,8 +2,8 @@
 // Copyright (c) 2026 Melowsyne Unipessoal Lda
 // Author: Sascha G. Eurich <se@melowsyne.com>
 //
-// Implementierung der ControllerSession: Handshake, Proof, Signierung,
-// Dispatch.
+// Implementation of the ControllerSession: handshake, proof, signing,
+// dispatch.
 #include "fountainer/protocol/session.hpp"
 
 #include <algorithm>
@@ -20,12 +20,10 @@ namespace fountainer::protocol {
 
 namespace {
 
-// Log-Kategorie aller Ausgaben der Session.
 constexpr const char* kLogCat = "PROTOCOL";
 
-// Erzeugt die server_nonce: 16 Zufallsbytes aus dem OpenSSL-CSPRNG als
-// Standard-Base64 (24 Zeichen inkl. "=="). Wirft std::runtime_error, wenn
-// der Zufallsgenerator versagt — ohne frische Nonce gibt es keine Session.
+// 16 random bytes from the OpenSSL CSPRNG. Throws if the random generator
+// fails — without a fresh nonce there is no session.
 std::string random_nonce_b64()
 {
     unsigned char raw[16];
@@ -35,8 +33,6 @@ std::string random_nonce_b64()
     return base64_encode(raw, sizeof raw);
 }
 
-// Optionales Zahlenfeld einer Nachricht lesen; fehlt es oder ist es keine
-// Zahl, kommt nullopt zurueck (kein Fehler, kein Wurf).
 template <typename T>
 std::optional<T> optional_number(const nlohmann::json& message, const char* key)
 {
@@ -45,8 +41,6 @@ std::optional<T> optional_number(const nlohmann::json& message, const char* key)
     return it->get<T>();
 }
 
-// Uebernimmt die Geraeteidentitaet aus dem hello in info (fehlende Felder
-// bleiben leer bzw. 0). Wirft bei falsch typisierten Feldern.
 void read_device_identity(const nlohmann::json& hello, ConnectionInfo& info)
 {
     info.device_id = hello.value("device_id", std::string{});
@@ -58,8 +52,6 @@ void read_device_identity(const nlohmann::json& hello, ConnectionInfo& info)
         static_cast<std::uint8_t>(hello.value("protocol_version", 0));
 }
 
-// true, wenn das hello unser Auth-Schema (hmac-sha256) in "auth_schemes"
-// anbietet — ohne gemeinsames Schema wird der Handshake abgelehnt.
 bool offers_auth_scheme(const nlohmann::json& hello)
 {
     const auto schemes = hello.value("auth_schemes", nlohmann::json::array());
@@ -68,17 +60,14 @@ bool offers_auth_scheme(const nlohmann::json& hello)
     });
 }
 
-// Ergebnis der Schluesselsuche im hello: kid leer = kein Treffer; error ist
-// dann der Grund (Fehler des letzten Aufloeseversuchs) fuer on_failed.
+// kid empty = no match; error is then the reason (error of the last
+// resolution attempt) for on_failed.
 struct KeyOffer {
     std::string kid;
     HmacKey key;
     Error error;
 };
 
-// Sucht den ersten vom Geraet angebotenen KID ("auth_kids"), den der
-// CredentialProvider fuer device_id aufloesen kann. Ohne Provider bleibt
-// kid leer und error nennt MissingCredentials.
 KeyOffer resolve_offered_key(CredentialProvider* credentials,
                              const std::string& device_id,
                              const nlohmann::json& kids)
@@ -105,7 +94,6 @@ KeyOffer resolve_offered_key(CredentialProvider* credentials,
     return offer;
 }
 
-// Uebersetzt einen heartbeat in den Domaenentyp; received_at = Empfangszeit.
 Heartbeat parse_heartbeat(const nlohmann::json& message, TimePoint received_at)
 {
     Heartbeat heartbeat;
@@ -116,8 +104,6 @@ Heartbeat parse_heartbeat(const nlohmann::json& message, TimePoint received_at)
     return heartbeat;
 }
 
-// Uebersetzt einen device_alert in den Domaenentyp; value/threshold sind
-// optional, received_at = Empfangszeit.
 DeviceAlert parse_device_alert(const nlohmann::json& message, TimePoint received_at)
 {
     DeviceAlert alert;
@@ -131,8 +117,6 @@ DeviceAlert parse_device_alert(const nlohmann::json& message, TimePoint received
     return alert;
 }
 
-// Uebersetzt einen ota_status (Fortschritt/Fehler eines OTA-Jobs) in den
-// Domaenentyp.
 OtaStatus parse_ota_status(const nlohmann::json& message)
 {
     OtaStatus status;
@@ -146,8 +130,6 @@ OtaStatus parse_ota_status(const nlohmann::json& message)
     return status;
 }
 
-// Uebersetzt einen error_report (Status, aktive Fehler, Fehlerlog) in den
-// Domaenentyp; fehlende Listen werden zu leeren Arrays.
 ErrorReport parse_error_report(const nlohmann::json& message)
 {
     ErrorReport report;
@@ -159,7 +141,6 @@ ErrorReport parse_error_report(const nlohmann::json& message)
 
 }  // namespace
 
-// Zustandsname fuer Log- und Fehlermeldungen; "?" bei ungueltigem Wert.
 std::string_view to_string(SessionState state) noexcept
 {
     switch (state) {
@@ -171,41 +152,33 @@ std::string_view to_string(SessionState state) noexcept
     return "?";
 }
 
-// Verdrahtet Session und Dispatcher: der Dispatcher sendet ueber
-// encode_and_send() und meldet Warnungen ueber warn(). Ohne OTA-Policy gilt
-// "kein Update". Senden bleibt gesperrt, bis RUNNING erreicht ist; die
-// Session startet im Zustand Closed.
+// Sending stays blocked until RUNNING is reached.
 ControllerSession::ControllerSession(ControllerSessionConfig config, SendFn send,
                                      CloseFn close, NowFn now)
     : config_(std::move(config)),
       send_(std::move(send)),
       close_(std::move(close)),
-      // Ohne injizierte Uhr gilt die monotone Systemuhr.
       now_(now ? std::move(now) : NowFn([] { return Clock::now(); })),
-      // Sendefunktion des Dispatchers: Request kodieren und senden.
       dispatcher_([this](const RequestSpec& spec) { return encode_and_send(spec); },
                   config_.budget, config_.default_request_timeout)
 {
     if (!config_.ota_policy) config_.ota_policy = no_update_policy();
     dispatcher_.set_sending_enabled(false);
-    // Hinweise des Dispatchers (Nachzuegler, falscher Antworttyp) laufen
-    // ueber denselben Weg wie die Warnungen der Session.
+    // Notices from the dispatcher (stragglers, wrong response type) take
+    // the same path as the session's warnings.
     dispatcher_.set_warning_handler(
         [this](std::string reason, std::string type) {
             warn(std::move(reason), std::move(type));
         });
 }
 
-// Ersetzt den kompletten Callback-Satz (nicht gesetzte Eintraege bleiben
-// leer und werden beim Aufruf uebersprungen).
 void ControllerSession::set_callbacks(Callbacks callbacks)
 {
     callbacks_ = std::move(callbacks);
 }
 
-// Zustandswechsel mit Debug-Log. Koppelt die Sendefreigabe des Dispatchers
-// an den Zustand: Requests gehen nur in RUNNING auf die Leitung, in allen
-// anderen Zustaenden bleiben sie in der Queue.
+// Couples the dispatcher's send gate to the state: requests go onto the
+// wire only in RUNNING, otherwise they stay in the queue.
 void ControllerSession::enter(SessionState next)
 {
     if (state_ == next) return;
@@ -215,9 +188,6 @@ void ControllerSession::enter(SessionState next)
     dispatcher_.set_sending_enabled(next == SessionState::Running);
 }
 
-// Nicht-fatale Protokollauffaelligkeit: ins Debug-Log schreiben und, falls
-// gesetzt, als ProtocolWarning an on_warning melden. Die Session laeuft
-// weiter.
 void ControllerSession::warn(std::string reason, std::string type,
                              std::optional<std::string> in_reply_to)
 {
@@ -228,12 +198,11 @@ void ControllerSession::warn(std::string reason, std::string type,
     }
 }
 
-// Transport steht (TLS/WebSocket): saemtlichen Sitzungszustand der
-// vorherigen Verbindung verwerfen, Handshake-Frist starten und auf das
-// hello des Geraets warten. Das Geraet spricht zuerst, wir senden nichts.
+// The device speaks first: nothing is sent here, only the state of the
+// previous connection is discarded and the handshake deadline started.
 void ControllerSession::on_transport_open()
 {
-    // Frische Nonce und Zaehler pro Verbindung — Anti-Replay haengt daran.
+    // Fresh nonce and counters per connection — anti-replay depends on it.
     auth_ = AuthContext{{}, {}, {}, random_nonce_b64(), ""};
     replay_ = AntiReplay{};
     s2c_seq_ = 0;
@@ -245,19 +214,16 @@ void ControllerSession::on_transport_open()
     enter(SessionState::AwaitHello);
 }
 
-// Transport ist weg: Zustand Closed, alle wartenden und offenen Requests
-// werden mit dem uebergebenen Fehler beendet. on_failed wird hier NICHT
-// gerufen — das ist dem Abbruch durch abort() vorbehalten.
+// on_failed is NOT called here — that is reserved for termination via
+// abort().
 void ControllerSession::on_transport_closed(const Error& error)
 {
     enter(SessionState::Closed);
     dispatcher_.fail_all(error);
 }
 
-// Fataler Abbruch der Session von unserer Seite (Handshake-/Auth-Fehler,
-// Timeout): Requests scheitern lassen, Transport mit close_code/reason
-// schliessen, on_failed melden. failed_ sorgt dafuer, dass das pro
-// Verbindung nur einmal geschieht (wird in on_transport_open zurueckgesetzt).
+// failed_ ensures the abort happens only once per connection (it is
+// reset in on_transport_open).
 void ControllerSession::abort(Error error, std::uint16_t close_code,
                               const std::string& reason)
 {
@@ -270,16 +236,12 @@ void ControllerSession::abort(Error error, std::uint16_t close_code,
     if (callbacks_.on_failed) callbacks_.on_failed(std::move(error));
 }
 
-// Fortlaufende msg_id ("s-1", "s-2", ...) — eindeutig pro Verbindung, der
-// Zaehler beginnt mit jedem on_transport_open() neu.
 std::string ControllerSession::next_msg_id()
 {
     return "s-" + std::to_string(++msg_seq_);
 }
 
-// Fertige Nachricht serialisieren und ueber die Sendefunktion abgeben.
-// false, wenn keine Sendefunktion gesetzt ist oder sie ablehnt; nur bei
-// Erfolg wird last_tx_ (Grundlage des Keepalive) fortgeschrieben.
+// Only on success is last_tx_ (the basis of the keepalive) advanced.
 bool ControllerSession::transmit(const nlohmann::json& message)
 {
     if (!send_) return false;
@@ -288,10 +250,9 @@ bool ControllerSession::transmit(const nlohmann::json& message)
     return true;
 }
 
-// Signiert message mit dem naechsten s2c-Zaehler, wenn der Typ laut
-// META-Tabelle AuthLevel Control hat; alle anderen Typen bleiben unsigniert
-// und verbrauchen keinen Zaehler. Muss der letzte Schritt vor dem Senden
-// sein (jede spaetere Aenderung bricht die MAC).
+// Only types with AuthLevel Control are signed and consume an s2c
+// counter. Must be the last step before sending (any later change
+// breaks the MAC).
 void ControllerSession::sign_if_control(nlohmann::json& message,
                                         const MessageMeta* meta)
 {
@@ -300,10 +261,8 @@ void ControllerSession::sign_if_control(nlohmann::json& message,
     sign(message, auth_, s2c_seq_, Direction::S2c);
 }
 
-// Sendet eine Nachricht am Dispatcher vorbei (keine msg_id, keine
-// Antwortkorrelation, kein Rate-Budget, keine Zustandspruefung). Typen mit
-// AuthLevel Control werden mit dem naechsten s2c-Zaehler signiert. Ein
-// unbekannter Typ laesst build_message() werfen.
+// Sends past the dispatcher: no msg_id, no response correlation, no
+// rate budget, no state check.
 bool ControllerSession::send_message(std::string_view type,
                                      const nlohmann::json& body,
                                      const std::string& in_reply_to)
@@ -313,8 +272,6 @@ bool ControllerSession::send_message(std::string_view type,
     return transmit(message);
 }
 
-// Vom Dispatcher gerufen: Envelope bauen, Control-Typen signieren,
-// Framegroesse pruefen und senden. Liefert die msg_id fuer die Korrelation.
 Result<std::string> ControllerSession::encode_and_send(const RequestSpec& spec)
 {
     if (state_ != SessionState::Running) {
@@ -328,23 +285,21 @@ Result<std::string> ControllerSession::encode_and_send(const RequestSpec& spec)
                                    "unknown message type '" + spec.type + "'"));
     }
 
-    // Envelope mit frischer msg_id; Control-Typen bekommen den naechsten
-    // s2c-Zaehler und die MAC.
     const std::string msg_id = next_msg_id();
     nlohmann::json message = build_message(spec.type, spec.body, msg_id, "", now_ms());
     try {
         sign_if_control(message, meta);
     } catch (const std::exception& e) {
-        // Body nicht kanonisierbar (NaN/Inf, Binaerwert): der Request
-        // scheitert, statt die Exception durch den Dispatcher zu werfen.
+        // Body cannot be canonicalized (NaN/Inf, binary value): the request
+        // fails instead of throwing the exception through the dispatcher.
         return fail(protocol_error(ErrorCode::MalformedMessage,
                                    spec.type + " cannot be signed: " + e.what()));
     }
 
     const std::string encoded = message.dump();
     if (encoded.size() > kMaxControlFrameBytes) {
-        // Die Firmware schliesst bei zu grossen Frames die Session; das hier
-        // ist eine echte Anwendungsgrenze, kein Transportdetail.
+        // The firmware closes the session on oversized frames; this is a
+        // real application limit, not a transport detail.
         return fail(make_error(ErrorDomain::Protocol, ErrorCode::FrameTooLarge,
                                spec.type + " frame is " +
                                    std::to_string(encoded.size()) +
@@ -359,17 +314,13 @@ Result<std::string> ControllerSession::encode_and_send(const RequestSpec& spec)
     return msg_id;
 }
 
-// Request an den Dispatcher uebergeben. In jedem Zustand erlaubt: vor
-// RUNNING wartet er in der Queue und scheitert spaetestens mit Timeout
-// oder beim Schliessen der Verbindung.
+// Allowed in every state: before RUNNING the request waits in the queue and
+// fails at the latest with a timeout or when the connection closes.
 void ControllerSession::request(RequestSpec spec, ResponseHandler handler)
 {
     dispatcher_.submit(std::move(spec), std::move(handler), now_());
 }
 
-// Periodischer Zeitgeber: bricht einen Handshake ab, der die Frist
-// ueberschritten hat (Close 4000, HandshakeFailed), und laesst sonst den
-// Dispatcher Request-Deadlines pruefen und die Queue abarbeiten.
 void ControllerSession::tick(TimePoint now)
 {
     if ((state_ == SessionState::AwaitHello || state_ == SessionState::AwaitProof) &&
@@ -382,9 +333,8 @@ void ControllerSession::tick(TimePoint now)
     dispatcher_.tick(now);
 }
 
-// Nicht verarbeitbarer Frame: im Betrieb (Running) wird er nur verworfen
-// und als Warnung gemeldet, im Handshake ist er fatal (Fremd-Client) und
-// beendet die Session mit Close 4000 und close_reason.
+// In operation (Running) the frame is merely dropped and reported as a
+// warning; during the handshake it is fatal (foreign client).
 void ControllerSession::reject_frame(std::string warning, Error error,
                                      const std::string& close_reason)
 {
@@ -395,8 +345,6 @@ void ControllerSession::reject_frame(std::string warning, Error error,
     abort(std::move(error), 4000, close_reason);
 }
 
-// Einstieg fuer jeden empfangenen Frame: JSON parsen, dann je nach Zustand
-// an Handshake (hello/Proof) oder Betrieb weiterreichen.
 void ControllerSession::on_text(std::string_view frame)
 {
     nlohmann::json message =
@@ -409,15 +357,15 @@ void ControllerSession::on_text(std::string_view frame)
         return;
     }
 
-    // Gueltiges JSON mit falsch typisierten Feldern ({"type":5}, "seq":"x")
-    // laesst nlohmann::json::value()/get() werfen. Die Exception darf den
-    // IO-Thread nicht erreichen: im Handshake fatal, im Betrieb nur Drop.
+    // Valid JSON with wrongly typed fields ({"type":5}, "seq":"x") makes
+    // nlohmann::json::value()/get() throw. The exception must not reach the
+    // IO thread: fatal during the handshake, just a drop in operation.
     try {
         switch (state_) {
         case SessionState::AwaitHello: handle_hello(message); break;
         case SessionState::AwaitProof: handle_proof(message); break;
         case SessionState::Running:    dispatch_running(message); break;
-        case SessionState::Closed:     break;   // nach Close ignorieren
+        case SessionState::Closed:     break;   // ignore after close
         }
     } catch (const nlohmann::json::exception& e) {
         reject_frame(std::string("malformed message discarded: ") + e.what(),
@@ -426,9 +374,9 @@ void ControllerSession::on_text(std::string_view frame)
                                         e.what()),
                      "invalid_json");
     } catch (const std::exception& e) {
-        // Alles andere stammt aus fremdem Code (CredentialProvider,
-        // OtaPolicy, Callbacks) und darf den IO-Thread ebenfalls nicht
-        // erreichen: im Handshake fatal, im Betrieb nur Drop.
+        // Everything else comes from foreign code (CredentialProvider,
+        // OtaPolicy, callbacks) and must not reach the IO thread either:
+        // fatal during the handshake, just a drop in operation.
         reject_frame(std::string("message handling failed: ") + e.what(),
                      internal_error(std::string("handshake handler failed: ") +
                                     e.what()),
@@ -436,9 +384,6 @@ void ControllerSession::on_text(std::string_view frame)
     }
 }
 
-// Lehnt das hello ab: hello_ack mit accepted=false und reason senden, dann
-// die Session mit Close 4004 (gleicher reason) abbrechen; error geht an
-// on_failed.
 void ControllerSession::reject_hello(const nlohmann::json& hello,
                                      const std::string& reason, Error error)
 {
@@ -451,9 +396,6 @@ void ControllerSession::reject_hello(const nlohmann::json& hello,
     abort(std::move(error), 4004, reason);
 }
 
-// hello des Geraets: Identitaet und Auth-Angebot pruefen, Schluessel ueber
-// den CredentialProvider aufloesen, hello_ack (accepted, server_nonce, kid)
-// senden. Jeder Fehler beendet die Session mit 4000/4004.
 void ControllerSession::handle_hello(const nlohmann::json& message)
 {
     const std::string type = message.value("type", std::string{});
@@ -470,23 +412,20 @@ void ControllerSession::handle_hello(const nlohmann::json& message)
         return;
     }
 
-    // Geraeteidentitaet aus dem hello uebernehmen (fehlende Felder = leer).
     read_device_identity(message, info_);
     log::info(kLogCat, "hello from " + info_.device_id + " (serial " + info_.serial +
                            ", fw " + info_.firmware_version + ", protocol v" +
                            std::to_string(info_.protocol_version) + ")");
 
-    // Nonce des Geraets geht in jede MAC dieser Verbindung ein.
+    // The device's nonce goes into every MAC of this connection.
     auth_.client_nonce = message.value("client_nonce", std::string{});
 
-    // Das Geraet muss unser Auth-Schema (hmac-sha256) anbieten ...
     const bool scheme_ok = offers_auth_scheme(message);
-    // ... und einen KID, den wir aufloesen koennen.
     KeyOffer offer = resolve_offered_key(
         config_.credentials.get(), info_.device_id,
         message.value("auth_kids", nlohmann::json::array()));
 
-    // Falsches Geraet am anderen Ende: ablehnendes hello_ack, Close 4004.
+    // Wrong device at the other end.
     if (!config_.expected_device_id.empty() &&
         info_.device_id != config_.expected_device_id) {
         reject_hello(message, "unknown_device",
@@ -497,15 +436,12 @@ void ControllerSession::handle_hello(const nlohmann::json& message)
         return;
     }
 
-    // Kein gemeinsames Schema oder kein aufloesbarer Schluessel: ablehnen;
-    // der Fehler des letzten Aufloeseversuchs geht an on_failed.
+    // The error of the last resolution attempt goes to on_failed.
     if (!scheme_ok || offer.kid.empty()) {
         reject_hello(message, "auth_required", std::move(offer.error));
         return;
     }
 
-    // Akzeptiert: Auth-Kontext der Verbindung festlegen, hello_ack mit
-    // unserer server_nonce senden und auf den signierten Proof warten.
     auth_.key = offer.key.bytes();
     auth_.kid = offer.kid;
     auth_.device_id = info_.device_id;
@@ -526,8 +462,8 @@ void ControllerSession::handle_hello(const nlohmann::json& message)
     enter(SessionState::AwaitProof);
 }
 
-// Erster signierter Frame nach hello_ack (normalerweise ota_check): Signatur
-// und Replay-Zaehler pruefen; erst danach gilt die Session als RUNNING.
+// First signed frame after hello_ack (normally ota_check); only after
+// that does the session count as RUNNING.
 void ControllerSession::handle_proof(const nlohmann::json& message)
 {
     const VerifyResult result = verify(message, auth_, Direction::C2s);
@@ -544,26 +480,22 @@ void ControllerSession::handle_proof(const nlohmann::json& message)
         return;
     }
 
-    // Proof gueltig: das Geraet kennt den Schluessel und beide Nonces.
     info_.established_at = now_();
     log::info(kLogCat, "session established (device=" + info_.device_id +
                            ", kid=" + info_.auth_kid + ", fw=" +
                            info_.firmware_version + ")");
 
-    // Regelfall ota_check: erst beantworten, dann RUNNING melden — so geht
-    // die OTA-Antwort vor allen Requests der Anwendung auf die Leitung.
+    // Normal case ota_check: respond first, then report RUNNING — this way
+    // the OTA response goes onto the wire before any application requests.
     const bool is_ota_check = message.value("type", std::string{}) == kSessionProofMsg;
     if (is_ota_check) answer_ota_check(message);
     enter(SessionState::Running);
     if (callbacks_.on_ready) callbacks_.on_ready(info_);
-    // Paritaet zur Referenzimplementierung: der erste signierte Frame darf
-    // auch ein anderer Typ sein — verifiziert wurde er bereits.
+    // Parity with the reference implementation: the first signed frame may
+    // also be a different type — it has already been verified.
     if (!is_ota_check) dispatch_running(message, /*already_verified=*/true);
 }
 
-// Beantwortet den ota_check des Geraets nach der konfigurierten OtaPolicy:
-// ota_available (Control, signiert) mit Version/URL/Hash/Groesse oder
-// ota_none. Die Antwort traegt in_reply_to des ota_check.
 void ControllerSession::answer_ota_check(const nlohmann::json& message)
 {
     OtaCheck check;
@@ -586,9 +518,8 @@ void ControllerSession::answer_ota_check(const nlohmann::json& message)
     send_message("ota_none", nlohmann::json::object(), in_reply_to);
 }
 
-// Prueft einen signierten Frame im Betrieb: MAC und streng steigender
-// Replay-Zaehler. false = Nachricht verwerfen (Warnung ist schon gemeldet);
-// die Session bleibt bestehen (Telemetrie darf nicht an einem Frame haengen).
+// false = drop the message (the warning is already reported); the session
+// stays up (telemetry must not hinge on a single frame).
 bool ControllerSession::verify_inbound(const nlohmann::json& message,
                                        const std::string& type)
 {
@@ -604,9 +535,8 @@ bool ControllerSession::verify_inbound(const nlohmann::json& message,
     return true;
 }
 
-// Uebersetzt ein spontanes Geraeteereignis in den Domaenentyp und ruft den
-// passenden Callback. true = Typ ist ein bekanntes Ereignis (auch wenn kein
-// Callback gesetzt ist und es deshalb stillschweigend verworfen wurde).
+// true = the type is a known event, even if no callback is set and it was
+// therefore silently dropped.
 bool ControllerSession::deliver_event(const std::string& type,
                                       const nlohmann::json& message)
 {
@@ -645,35 +575,32 @@ bool ControllerSession::deliver_event(const std::string& type,
     return false;
 }
 
-// Betrieb: Signatur signierter Frames pruefen (Fehler = Drop + Warnung),
-// Antworten an den Dispatcher, alles andere als Ereignis an die Callbacks.
 void ControllerSession::dispatch_running(const nlohmann::json& message,
                                          bool already_verified)
 {
     const std::string type = message.value("type", std::string{});
 
-    // Der Session-Proof wurde schon in handle_proof() verifiziert und hat
-    // den Replay-Zaehler verbraucht — ein zweiter Check waere ein Replay.
+    // The session proof was already verified in handle_proof() and has
+    // consumed the replay counter — a second check would be a replay.
     if (!already_verified && message.contains("auth") &&
         !verify_inbound(message, type)) {
         return;
     }
 
-    // Antworten (in_reply_to gesetzt) gehoeren dem Dispatcher — auch
-    // verspaetete, die er nur noch als Warnung meldet.
+    // Responses (in_reply_to set) belong to the dispatcher — including
+    // late ones, which it only reports as a warning.
     if (dispatcher_.on_message(message)) return;
 
-    // Ab hier spontane Ereignisse des Geraets.
     if (deliver_event(type, message)) return;
 
     if (find_meta(type) == nullptr) {
-        // Vorwaertskompatibilitaet: unbekannte Typen NICHT als Fehler werten.
+        // Forward compatibility: do NOT treat unknown types as an error.
         if (callbacks_.on_unknown) callbacks_.on_unknown(type, message);
         return;
     }
 
-    // Bekannter Typ, der nur als Antwort Sinn ergibt (z. B. command_result
-    // ohne in_reply_to): melden, nicht weiterreichen.
+    // Known type that only makes sense as a response (e.g. command_result
+    // without in_reply_to): report, do not pass on.
     warn("unsolicited message without a pending request", type);
 }
 

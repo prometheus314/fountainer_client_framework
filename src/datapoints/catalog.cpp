@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Melowsyne Unipessoal Lda
 // Author: Sascha G. Eurich <se@melowsyne.com>
 //
-// Katalog-Lookup (Name -> Deskriptor) und Enum-Namen der Datenpunkttypen.
+// Catalog lookup (name -> descriptor) and enum names of the datapoint types.
 #include "fountainer/datapoints/catalog.hpp"
 
 #include <array>
@@ -10,10 +10,8 @@
 
 namespace fountainer {
 
-// Die vier to_string-Funktionen liefern statische Literale; "?" steht
-// jeweils fuer einen Wert ausserhalb des Enums. Hier: Wire-Typ in
-// Grossbuchstaben (BOOL, U8, ... STR), so erscheint er auch in den
-// Fehlermeldungen des Codecs.
+// Wire type in upper case, which is also how it appears in the codec's
+// error messages.
 std::string_view to_string(DatapointType type) noexcept
 {
     switch (type) {
@@ -32,7 +30,6 @@ std::string_view to_string(DatapointType type) noexcept
     return "?";
 }
 
-// Zugriffsart als Kuerzel RO/RW/WO.
 std::string_view to_string(Access access) noexcept
 {
     switch (access) {
@@ -43,7 +40,6 @@ std::string_view to_string(Access access) noexcept
     return "?";
 }
 
-// Persistenzklasse (VOLATILE/NVS/STATIC).
 std::string_view to_string(Persistence persistence) noexcept
 {
     switch (persistence) {
@@ -54,7 +50,6 @@ std::string_view to_string(Persistence persistence) noexcept
     return "?";
 }
 
-// Poll-Klasse in der Schreibweise des Enumerators.
 std::string_view to_string(PollClass poll_class) noexcept
 {
     switch (poll_class) {
@@ -70,15 +65,12 @@ std::string_view to_string(PollClass poll_class) noexcept
 namespace catalog {
 namespace {
 
-// Einmalig aufgebauter Namensindex — dp_read/dp_report schlagen pro Frame
-// bis zu ~140 Namen nach, lineares Suchen waere dort spuerbar.
-// Function-local static: thread-sicher beim ersten Aufruf initialisiert.
-// Die Map wird absichtlich nie freigegeben, damit find() auch waehrend der
-// statischen Zerstoerung am Programmende noch funktioniert. Die Schluessel
-// zeigen in die constexpr-Tabelle und bleiben daher gueltig.
+// Name index built once — dp_read/dp_report look up as many as ~140 names
+// per frame, linear search would be noticeable there.
+// The map is deliberately never freed so that find() still works during
+// static destruction at program exit.
 const std::unordered_map<std::string_view, const DatapointDescriptor*>& index()
 {
-    // Baut den Index genau einmal aus der Deskriptortabelle.
     static const auto* map = [] {
         auto* built =
             new std::unordered_map<std::string_view, const DatapointDescriptor*>();
@@ -91,8 +83,6 @@ const std::unordered_map<std::string_view, const DatapointDescriptor*>& index()
     return *map;
 }
 
-// Namen aller Deskriptoren, die das Praedikat erfuellen, in
-// Katalogreihenfolge. Gemeinsame Schleife von all_names() und den Filtern.
 template <typename Predicate>
 std::vector<std::string_view> collect(Predicate predicate)
 {
@@ -105,9 +95,6 @@ std::vector<std::string_view> collect(Predicate predicate)
 
 }  // namespace
 
-// Exakte, case-sensitive Suche ueber den Namensindex; der Zeiger zeigt in
-// die statische Deskriptortabelle und bleibt fuer die Programmlaufzeit
-// gueltig. Von jedem Thread aus aufrufbar.
 const DatapointDescriptor* find(std::string_view name) noexcept
 {
     const auto& map = index();
@@ -115,33 +102,26 @@ const DatapointDescriptor* find(std::string_view name) noexcept
     return it == map.end() ? nullptr : it->second;
 }
 
-// Alle Namen ueber collect() mit einem Praedikat, das immer zutrifft.
 std::vector<std::string_view> all_names()
 {
-    // Praedikat: jeder Deskriptor zaehlt.
     return collect([](const DatapointDescriptor&) { return true; });
 }
 
-// Namen mit genau dieser Zugriffsart (RW schliesst RO/WO nicht ein).
+// Names with exactly this access mode (RW does not include RO/WO).
 std::vector<std::string_view> names_with_access(Access access)
 {
-    // Praedikat: Zugriffsart stimmt exakt.
     return collect([access](const DatapointDescriptor& d) { return d.access == access; });
 }
 
-// Namen aller Datenpunkte mit der angegebenen Persistenzklasse.
 std::vector<std::string_view> names_with_persistence(Persistence persistence)
 {
-    // Praedikat: Persistenzklasse stimmt.
     return collect([persistence](const DatapointDescriptor& d) {
         return d.persistence == persistence;
     });
 }
 
-// Namen aller Datenpunkte, die der Katalog dieser Poll-Klasse zuordnet.
 std::vector<std::string_view> names_with_poll_class(PollClass poll_class)
 {
-    // Praedikat: Poll-Klasse stimmt.
     return collect([poll_class](const DatapointDescriptor& d) {
         return d.poll_class == poll_class;
     });
