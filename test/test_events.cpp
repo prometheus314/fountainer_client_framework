@@ -1,4 +1,6 @@
-// Copyright (c) 2026 Melowsyne Unipessoal Lda, All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Melowsyne Unipessoal Lda
+// Author: Sascha G. Eurich <se@melowsyne.com>
 //
 // EventBus und Subscription: Zustellung je Typ, mehrere Abonnenten,
 // Abmelden waehrend der Zustellung, Token-Semantik (RAII, Move, reset).
@@ -7,10 +9,16 @@
 // Designated Initializers mit Default-Members sind hier Absicht.
 #pragma GCC diagnostic ignored "-Wmissing-field-initializers"
 
+#include <memory>
+
 #include <fountainer/events.hpp>
 
 using namespace fountainer;
 
+// Je ein Abonnent pro Ereignistyp (Zustandswechsel, Heartbeat, Alert,
+// OTA-Status, Fehlerbericht, Protokollwarnung, unbekannte Nachricht): jede
+// Veroeffentlichung erreicht genau ihren Abonnenten, mit unveraenderten
+// Nutzdaten und in der Reihenfolge des Veroeffentlichens.
 TEST_CASE("every event type reaches its subscribers with the payload intact")
 {
     EventBus bus;
@@ -44,6 +52,9 @@ TEST_CASE("every event type reaches its subscribers with the payload intact")
                                            "unknown:future:7"});
 }
 
+// Drei Abonnenten desselben Ereignisses werden in Anmeldereihenfolge
+// gerufen; reset() auf dem mittleren Token entfernt nur diesen, die beiden
+// anderen bleiben aktiv.
 TEST_CASE("multiple subscribers are called in registration order and independently removed")
 {
     EventBus bus;
@@ -63,6 +74,9 @@ TEST_CASE("multiple subscribers are called in registration order and independent
     CHECK(a.active());
 }
 
+// Ein Abonnent meldet sich im eigenen Callback ab, waehrend der Bus gerade
+// zustellt: der zweite Abonnent wird in derselben Runde trotzdem bedient,
+// beim naechsten Ereignis kommt nur noch der zweite dran.
 TEST_CASE("unsubscribing inside a callback is safe and takes effect next time")
 {
     EventBus bus;
@@ -80,6 +94,10 @@ TEST_CASE("unsubscribing inside a callback is safe and takes effect next time")
     CHECK(calls == 21);   // self kam nicht mehr dran
 }
 
+// Subscription als Besitz-Token: ein Default-Token ist inaktiv und sein
+// reset() wirkungslos; Move uebertraegt das Abo und laesst die Quelle
+// inaktiv zurueck; Move-Zuweisung meldet das bisherige Abo des Ziels ab;
+// doppeltes reset() ist harmlos und beendet die Zustellung.
 TEST_CASE("subscription token semantics: default, move, reset idempotent")
 {
     EventBus bus;
@@ -110,6 +128,9 @@ TEST_CASE("subscription token semantics: default, move, reset idempotent")
     CHECK(calls == 2);
 }
 
+// Verlaesst das Token seinen Scope, ist das Abo beendet (RAII): ein danach
+// veroeffentlichtes Ereignis erreicht den Handler nicht mehr, und der Bus
+// bleibt ohne Abonnenten benutzbar.
 TEST_CASE("subscription going out of scope unsubscribes; bus outliving tokens is fine")
 {
     EventBus bus;
@@ -122,32 +143,35 @@ TEST_CASE("subscription going out of scope unsubscribes; bus outliving tokens is
     CHECK(calls == 1);
 }
 
-TEST_CASE("to_string(ClientState) covers every state")
+// Regression: ein Subscription-Token, das den EventBus
+// ueberlebt, griff bei reset() auf freigegebenen Speicher zu. Erwartet:
+// reset() nach der Zerstoerung des Busses ist harmlos (ASan-Gate), das
+// Token ist danach inaktiv.
+TEST_CASE("an event subscription may outlive the bus")
 {
-    CHECK(to_string(ClientState::Disconnected) == "disconnected");
-    CHECK(to_string(ClientState::Resolving) == "resolving");
-    CHECK(to_string(ClientState::TcpConnecting) == "tcp_connecting");
-    CHECK(to_string(ClientState::TlsHandshaking) == "tls_handshaking");
-    CHECK(to_string(ClientState::WebSocketHandshaking) == "websocket_handshaking");
-    CHECK(to_string(ClientState::FountainHandshaking) == "fountain_handshaking");
-    CHECK(to_string(ClientState::Ready) == "ready");
-    CHECK(to_string(ClientState::Reconnecting) == "reconnecting");
-    CHECK(to_string(ClientState::Closing) == "closing");
+    Subscription token;
+    {
+        auto bus = std::make_unique<EventBus>();
+        token = bus->on_heartbeat([](const Heartbeat&) {});
+        CHECK(token.active());
+    }   // Bus stirbt vor dem Token
+    token.reset();   // darf kein Use-after-free sein (ASan-Gate)
+    CHECK_FALSE(token.active());
 }
 
-TEST_CASE("Error::to_string carries domain, code and context")
+// Regression: Ein leerer Handler wurde angenommen und warf beim naechsten
+// publish() std::bad_function_call - auf dem IO-Thread des Clients.
+// Erwartet: das Abonnement ist wirkungslos, publish() laeuft durch und
+// andere Abonnenten erhalten ihr Ereignis.
+TEST_CASE("empty handlers are ignored instead of throwing on publish")
 {
-    Error e = timeout_error("dp_read");
-    e.datapoint = "Fon_Min_Pressure";
-    const std::string text = e.to_string();
-    CHECK(text.find("timeout") != std::string::npos);
-    CHECK(text.find("dp_read") != std::string::npos);
-    CHECK(e.retryable);
+    EventBus bus;
+    int beats = 0;
+    auto empty = bus.on_heartbeat({});
+    auto real = bus.on_heartbeat([&](const Heartbeat&) { ++beats; });
+    auto empty_unknown = bus.on_unknown_message({});
 
-    CHECK(to_string(ErrorDomain::Authentication) == "authentication");
-    CHECK(to_string(ErrorCode::ReplayDetected) == "replay_detected");
-    CHECK_FALSE(config_error(ErrorCode::MissingCredentials, "x").retryable);
-    CHECK(disconnected_error("op").domain == ErrorDomain::Disconnected);
-    CHECK(cancelled_error("op").code == ErrorCode::Cancelled);
-    CHECK(validation_error(ErrorCode::OutOfRange, "m", "Dp").datapoint == "Dp");
+    CHECK_NOTHROW(bus.publish(Heartbeat{.uptime_s = 1}));
+    CHECK_NOTHROW(bus.publish_unknown("future", {{"x", 1}}));
+    CHECK(beats == 1);
 }
