@@ -1,4 +1,6 @@
-// Copyright (c) 2026 Melowsyne Unipessoal Lda, All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Melowsyne Unipessoal Lda
+// Author: Sascha G. Eurich <se@melowsyne.com>
 //
 // MaintenanceService/DiagnosticsService: Test-Kommandos nur nach expliziter
 // Freigabe, Dauer in Sekunden als duration_steps, Network_Save-Varianten.
@@ -12,13 +14,19 @@ using namespace std::chrono_literals;
 
 namespace {
 
+// MaintenanceService an einem Fake-Submit, der jeden Request sofort
+// beantwortet und in requests mitschreibt.
 struct Harness {
     DatapointManager manager;
     CommandService commands;
     MaintenanceService maintenance;
     std::vector<protocol::RequestSpec> requests;
+    // Freigabe der Test-/Diagnosekommandos, die der Service abfragt.
     bool enabled = false;
 
+    // command wird als "applied" beantwortet, dp_write als "applied" mit dem
+    // geschriebenen Network_Save-Wert im Feld network_save. Der Runner
+    // fuehrt die Arbeit direkt im aufrufenden Thread aus.
     Harness()
     {
         auto submit = [this](protocol::RequestSpec spec, protocol::ResponseHandler handler) {
@@ -39,6 +47,9 @@ struct Harness {
 
 }  // namespace
 
+// Ohne Freigabe werden wd_fault und link_fault mit InvalidState abgelehnt;
+// die Meldung nennt das Kommando und die Option enable_test_commands, und
+// es geht kein Request an das Geraet.
 TEST_CASE("diagnostics commands are refused until explicitly enabled")
 {
     Harness h;
@@ -54,6 +65,10 @@ TEST_CASE("diagnostics commands are refused until explicitly enabled")
     CHECK(h.requests.empty());
 }
 
+// Mit Freigabe gehen wd_fault/link_fault als rohes command raus: die Dauer
+// steht unveraendert in Sekunden in duration_steps (45 s -> 45, anders als
+// die 30-s-Schritte von turn_on), ohne target_state und mit Prioritaet
+// InteractiveControl.
 TEST_CASE("enabled diagnostics send the raw command with the duration in seconds")
 {
     Harness h;
@@ -76,6 +91,8 @@ TEST_CASE("enabled diagnostics send the raw command with the duration in seconds
     CHECK(h.requests[1].body["duration_steps"] == 120);
 }
 
+// Trotz Freigabe: Dauer 0 scheitert mit OutOfRange, eine negative Dauer
+// ebenfalls mit einem Fehler; in beiden Faellen wird nichts gesendet.
 TEST_CASE("non-positive durations are rejected before the network")
 {
     Harness h;
@@ -84,10 +101,15 @@ TEST_CASE("non-positive durations are rejected before the network")
     REQUIRE_FALSE(zero.has_value());
     CHECK(zero.error().code == ErrorCode::OutOfRange);
     auto negative = h.maintenance.diagnostics().force_poor_link(-3s);
-    CHECK_FALSE(negative.has_value());
+    REQUIRE_FALSE(negative.has_value());
+    CHECK(negative.error().code == ErrorCode::OutOfRange);
     CHECK(h.requests.empty());
 }
 
+// persist_network_config schreibt Network_Save = 1 per dp_write; die
+// Varianten von network_save_dangerous schreiben 2 (Reboot), 3
+// (RestoreBackup) und 4 (TrialReboot). Das Ergebnis traegt jeweils den vom
+// Geraet gemeldeten network_save-Wert.
 TEST_CASE("network save variants write the Network_Save datapoint")
 {
     Harness h;
@@ -105,6 +127,8 @@ TEST_CASE("network save variants write the Network_Save datapoint")
     CHECK(h.requests.size() == 4);
 }
 
+// Ein MaintenanceService bzw. DiagnosticsService ohne bind() meldet einen
+// Fehler der Domain Internal, statt einen Nullzeiger zu dereferenzieren.
 TEST_CASE("unbound services report an internal error instead of crashing")
 {
     MaintenanceService loose;

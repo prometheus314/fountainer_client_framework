@@ -1,5 +1,13 @@
-// Copyright (c) 2026 Melowsyne Unipessoal Lda, All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Melowsyne Unipessoal Lda
+// Author: Sascha G. Eurich <se@melowsyne.com>
+//
+// Implementierung des LogService: log_read/log_read_prev/log_ack_prev,
+// Pagination, Log_Command.
 #include "fountainer/logs.hpp"
+
+#include <algorithm>
+#include <string>
 
 #include <fountainer/datapoints/generated.hpp>
 #include <fountainer/detail/sync_wait.hpp>
@@ -8,8 +16,14 @@ namespace fountainer {
 
 namespace {
 
+// Uebersetzt log_batch (und die Antwort auf log_read_prev) in ein LogBatch.
+// Fehlende Felder bleiben auf ihrem Default, Records, die kein Objekt sind,
+// und nicht numerische Argumente werden uebersprungen. Falsch typisierte
+// Felder lassen nlohmann werfen — der Aufrufer macht daraus
+// MalformedMessage.
 LogBatch parse_batch(const nlohmann::json& message)
 {
+    // Kopf: Ringzustand; "available" kommt nur bei log_read_prev.
     LogBatch batch;
     batch.boot_id = message.value("boot_id", std::uint32_t{0});
     batch.first_seq_available = message.value("first_seq_available", std::uint32_t{0});
@@ -18,6 +32,7 @@ LogBatch parse_batch(const nlohmann::json& message)
     batch.overflow = message.value("overflow", false);
     batch.previous_boot_available = message.value("available", false);
 
+    // Records mit den Wire-Kurznamen s/u/ev/mod/lvl/a/t.
     for (const auto& raw : message.value("records", nlohmann::json::array())) {
         if (!raw.is_object()) continue;
         LogRecord record;
@@ -37,6 +52,8 @@ LogBatch parse_batch(const nlohmann::json& message)
 
 }  // namespace
 
+// Setzt die Bruecken zur Session und merkt sich den Manager als Zeiger
+// (er muss den Service ueberleben). Ohne Sperre — einmalig vor der Nutzung.
 void LogService::bind(SubmitFn submit, BlockingRunner runner,
                       DatapointManager& manager)
 {
@@ -45,6 +62,10 @@ void LogService::bind(SubmitFn submit, BlockingRunner runner,
     manager_ = &manager;
 }
 
+// Baut den Request fuer log_read bzw. log_read_prev: since_seq und
+// min_level nur, wenn gesetzt, max_records auf die Protokollgrenze 128
+// gekappt. Die Antwort wird geparst; JSON-Typfehler werden zu
+// MalformedMessage. Die Lambda haelt kein this.
 void LogService::async_read_impl(const char* type, LogReadOptions options,
                                  BatchCompletion completion)
 {
@@ -66,21 +87,36 @@ void LogService::async_read_impl(const char* type, LogReadOptions options,
                     completion(fail(response.error()));
                     return;
                 }
-                completion(parse_batch(*response));
+                LogBatch batch;
+                try {
+                    batch = parse_batch(*response);
+                } catch (const nlohmann::json::exception& e) {
+                    completion(fail(protocol_error(ErrorCode::MalformedMessage,
+                                                   std::string("malformed log_batch: ") +
+                                                       e.what())));
+                    return;
+                }
+                completion(std::move(batch));
             });
 }
 
+// Runtime-Log: gemeinsamer Rumpf mit Nachrichtentyp log_read.
 void LogService::async_read(LogReadOptions options, BatchCompletion completion)
 {
     async_read_impl("log_read", options, std::move(completion));
 }
 
+// Log des vorigen Boots: gleicher Rumpf mit log_read_prev. Ein gesetztes
+// since_sequence wird auch hier als since_seq mitgesendet.
 void LogService::async_read_previous(LogReadOptions options,
                                      BatchCompletion completion)
 {
     async_read_impl("log_read_prev", options, std::move(completion));
 }
 
+// Sendet log_ack_prev mit der boot_id und liest "ok" aus log_ack_result.
+// Fehlt das Feld, gilt ok = false; ist es kein Bool, MalformedMessage.
+// Ohne eigenes Timeout (Default des Dispatchers).
 void LogService::async_ack_previous(
     std::uint32_t boot_id, std::function<void(Result<LogAckResult>)> completion)
 {
@@ -95,10 +131,18 @@ void LogService::async_ack_previous(
                     completion(fail(response.error()));
                     return;
                 }
-                completion(LogAckResult{response->value("ok", false)});
+                const auto it = response->find("ok");
+                if (it != response->end() && !it->is_boolean()) {
+                    completion(fail(protocol_error(ErrorCode::MalformedMessage,
+                                                   "malformed log_ack_result: ok is not a bool")));
+                    return;
+                }
+                completion(LogAckResult{it != response->end() && it->get<bool>()});
             });
 }
 
+// Blockierender Wrapper um async_read (sync_wait ueber den BlockingRunner;
+// nicht vom IO-Thread rufen, ungebunden -> Internal).
 Result<LogBatch> LogService::read(LogReadOptions options)
 {
     return detail::sync_wait<LogBatch>(
@@ -107,6 +151,7 @@ Result<LogBatch> LogService::read(LogReadOptions options)
         });
 }
 
+// Blockierender Wrapper um async_read_previous.
 Result<LogBatch> LogService::read_previous(LogReadOptions options)
 {
     return detail::sync_wait<LogBatch>(
@@ -115,6 +160,8 @@ Result<LogBatch> LogService::read_previous(LogReadOptions options)
         });
 }
 
+// Holt das Runtime-Log seitenweise (64 Records), fortgesetzt beim letzten
+// empfangenen Record; ein Timeout pro Seite wird genau einmal wiederholt.
 Result<std::vector<LogRecord>> LogService::read_all(LogReadOptions options)
 {
     std::vector<LogRecord> all;
@@ -144,11 +191,23 @@ Result<std::vector<LogRecord>> LogService::read_all(LogReadOptions options)
         const auto last = batch->last_sequence();
         if (!last) break;                       // leerer Batch = fertig
         if (*last + 1 >= batch->next_seq) break; // Ring vollstaendig gelesen
+        // Fortschritt erzwingen: liefert das Geraet keine hoehere Sequenz
+        // als die angefragte (since_seq ignoriert, Sequenz 0, Neustart
+        // mitten in der Abholung), wuerde dieselbe Seite endlos erneut
+        // geholt. Lieber sichtbar scheitern als haengen.
+        if (*last <= page.since_sequence) {
+            return fail(protocol_error(
+                ErrorCode::MalformedMessage,
+                "log pagination made no progress (last sequence " +
+                    std::to_string(*last) + " after since_seq " +
+                    std::to_string(page.since_sequence) + ")"));
+        }
         page.since_sequence = *last;
     }
     return all;
 }
 
+// Blockierender Wrapper um async_ack_previous.
 Result<LogAckResult> LogService::ack_previous(std::uint32_t boot_id)
 {
     return detail::sync_wait<LogAckResult>(
@@ -157,6 +216,10 @@ Result<LogAckResult> LogService::ack_previous(std::uint32_t boot_id)
         });
 }
 
+// Schreibt den Kommando-Datenpunkt Log_Command synchron ueber den Manager.
+// Anders als ein normaler Write wird eine Ablehnung hier zum Error
+// (RemoteRejected) gemacht, mit dem ersten Geraetegrund als remote_detail —
+// der Aufrufer bekommt nur Result<void> und koennte sie sonst nicht sehen.
 Result<void> LogService::write_log_command(std::uint8_t value)
 {
     if (manager_ == nullptr) {
@@ -173,7 +236,10 @@ Result<void> LogService::write_log_command(std::uint8_t value)
     return ok();
 }
 
+// Log_Command = 1 laut Firmware: Runtime-Log loeschen (destruktiv).
 Result<void> LogService::clear_runtime() { return write_log_command(1); }
+
+// Log_Command = 3 laut Firmware: gepufferte Eintraege wegschreiben.
 Result<void> LogService::flush() { return write_log_command(3); }
 
 }  // namespace fountainer
