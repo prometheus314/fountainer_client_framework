@@ -33,7 +33,6 @@
     "serial": "000001C0C01FA82A",
     "kid": "1",
     "hmac_key_file": "/app/test/fixtures/fake_device.hmac",
-    "handshake_timeout_s": 15,
-    "dp_read_on_ready": true
+    "handshake_timeout_s": 15
   }
 }

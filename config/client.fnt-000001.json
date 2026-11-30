@@ -33,7 +33,6 @@
     "serial": "00464E5400000001",
     "kid": "1",
     "hmac_key_file": "/secrets/FNT-000001/hmac.key",
-    "handshake_timeout_s": 15,
-    "dp_read_on_ready": true
+    "handshake_timeout_s": 15
   }
 }

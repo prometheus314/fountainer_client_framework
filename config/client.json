@@ -1,5 +1,5 @@
 {
-  "_comment": "VORLAGE — host ist absichtlich ein Platzhalter. Fuer das USB-Devkit config/client.fnt-000001.json verwenden. NIEMALS die Produktionspumpe (192.168.1.51) eintragen!",
+  "_comment": "VORLAGE — host ist absichtlich ein Platzhalter. Geraete-ID, Seriennummer und HMAC-Schluesseldatei des Geraets eintragen. NIEMALS die Produktionspumpe (192.168.1.51) eintragen!",
 
   "device": {
     "host": "GERAETE-IP-EINTRAGEN.invalid",
@@ -26,5 +26,13 @@
 
   "logging": {
     "level": "info"
+  },
+
+  "fountain": {
+    "device_id": "GERAETE-ID-EINTRAGEN",
+    "serial": "SERIENNUMMER-EINTRAGEN",
+    "kid": "1",
+    "hmac_key_file": "/secrets/GERAET/hmac.key",
+    "handshake_timeout_s": 15
   }
 }
