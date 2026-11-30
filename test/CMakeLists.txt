@@ -27,6 +27,7 @@ add_executable(
     test_catalog.cpp
     test_core_api.cpp
     test_datapoint_api.cpp
+    test_wss_transport.cpp
 )
 
 # Drift-Test gegen die Firmware-Quelle, wenn der Checkout daneben liegt
