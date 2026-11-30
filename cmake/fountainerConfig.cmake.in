@@ -2,8 +2,8 @@
 # Copyright (c) 2026 Melowsyne Unipessoal Lda
 # Author: Sascha G. Eurich <se@melowsyne.com>
 #
-# Paketkonfiguration fuer find_package(fountainer): laedt die Abhaengigkeiten
-# und stellt die Targets fountainer::core und fountainer::client bereit.
+# Package configuration for find_package(fountainer): loads the dependencies
+# and provides the targets fountainer::core and fountainer::client.
 @PACKAGE_INIT@
 
 include(CMakeFindDependencyMacro)

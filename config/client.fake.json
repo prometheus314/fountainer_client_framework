@@ -1,5 +1,5 @@
 {
-  "_comment": "Integrationstest gegen tools/fake_device.py (Host-IP 192.168.1.12:4444). Start: python3 tools/fake_device.py --port 4444 --ca ... --cert ... --key ...",
+  "_comment": "Integration test against tools/fake_device.py (host IP 192.168.1.12:4444). Start: python3 tools/fake_device.py --port 4444 --ca ... --cert ... --key ...",
 
   "device": {
     "host": "192.168.1.12",

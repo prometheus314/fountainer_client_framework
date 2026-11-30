@@ -2,23 +2,23 @@
 # Copyright (c) 2026 Melowsyne Unipessoal Lda
 # Author: Sascha G. Eurich <se@melowsyne.com>
 #
-# Docker-Compose-Definition: Client-Container (Build/Test/CLI).
+# Docker Compose definition: client container (build/test/CLI).
 #
 # Mounts:
-#   .                    -> /app    Quellcode + Konfiguration
-#   ../DO_NOT_COMMIT/CA  -> /certs  Testbed-PKI (read-only, niemals committen)
+#   .                    -> /app    source code + configuration
+#   ../DO_NOT_COMMIT/CA  -> /certs  testbed PKI (read-only, never commit)
 #   fcf_build (Volume)   -> /app/build
-#     Named Volume statt Bind-Mount: auf einem Share ohne Exec-Bits (vboxsf/CIFS)
-#     waere das gebaute Binary nicht ausfuehrbar.
+#     Named volume instead of a bind mount: on a share without exec bits
+#     (vboxsf/CIFS) the built binary would not be executable.
 #
-# Typische Aufrufe:
+# Typical invocations:
 #   docker compose build
-#   docker compose run --rm client build     # kompilieren (inkl. Unit-Tests)
-#   docker compose run --rm client test      # kompilieren + ctest
-#   CLIENT_CONFIG=/app/config/<geraet>.json docker compose up client  # bauen + watch
+#   docker compose run --rm client build     # compile (incl. unit tests)
+#   docker compose run --rm client test      # compile + ctest
+#   CLIENT_CONFIG=/app/config/<device>.json docker compose up client  # build + watch
 #
-# Ohne Geraet: tools/fake_device.py mit config/client.fake.json
-# (siehe tools/integration_test.sh).
+# Without a device: tools/fake_device.py with config/client.fake.json
+# (see tools/integration_test.sh).
 
 services:
   client:
@@ -30,23 +30,23 @@ services:
       - .:/app
       - fcf_build:/app/build
       - ../DO_NOT_COMMIT/CA:/certs:ro
-      # HMAC-Keys der Geraete (fountain.hmac_key_file) — read-only, nie im Repo
+      # HMAC keys of the devices (fountain.hmac_key_file) — read-only, never in the repo
       - ../DO_NOT_COMMIT/production_secrets:/secrets:ro
     environment:
       CLIENT_CONFIG: ${CLIENT_CONFIG:-/app/config/client.json}
       BUILD_TYPE: ${BUILD_TYPE:-Debug}
     entrypoint: ["bash", "docker/entrypoint.sh"]
     command: ["run"]
-    # SIGINT soll das saubere Shutdown ausloesen, bevor Docker SIGKILL schickt
+    # SIGINT should trigger the clean shutdown before Docker sends SIGKILL
     stop_signal: SIGINT
     stop_grace_period: 15s
 
-  # --- Multi-Client-Testkampagne (ACHTUNG: lokaler Server hat nur noch
-  # 1 Slot, LOCAL_SERVER_MAX_CLIENTS=1 — Clients laufen NACHEINANDER) -------
-  # Zuerst EINMAL bauen: docker compose run --rm client build
-  # Dann z. B.:  docker compose up client_reader
-  # Alle teilen das fcf_build-Volume -> "runonly" baut NICHT (keine Races).
-  # "script" spielt fountain.sequence der jeweiligen Config ab.
+  # --- Multi-client test campaign (CAUTION: the local server now has only
+  # 1 slot, LOCAL_SERVER_MAX_CLIENTS=1 — clients run ONE AFTER ANOTHER) ------
+  # Build ONCE first: docker compose run --rm client build
+  # Then e.g.:  docker compose up client_reader
+  # All share the fcf_build volume -> "runonly" does NOT build (no races).
+  # "script" plays fountain.sequence of the respective config.
   client_reader: &fnt_campaign_client
     image: fountainer_client
     container_name: fnt_client_reader

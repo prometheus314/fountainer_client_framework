@@ -2,20 +2,20 @@
 # Copyright (c) 2026 Melowsyne Unipessoal Lda
 # Author: Sascha G. Eurich <se@melowsyne.com>
 #
-# Build-Definition des fountainer_client_framework: C++23-Bibliothek fuer den
-# Fountain-Protokollzugriff auf Fountainer-Geraete (lokal via WSS/mTLS).
+# Build definition of the fountainer_client_framework: C++23 library for
+# Fountain protocol access to Fountainer devices (locally via WSS/mTLS).
 #
-#   fountainer_core    Protokoll + Datenpunkte, OHNE Asio/Beast - im Backend
-#                      ueber akzeptierten Verbindungen wiederverwendbar
-#   fountainer_client  Beast-WSS-Transport + Client-Fassade (eigener IO-Thread)
-#   fountainer-cli     Kommandozeilen-Werkzeug auf der Public API
+#   fountainer_core    protocol + datapoints, WITHOUT Asio/Beast - reusable
+#                      in the backend on top of accepted connections
+#   fountainer_client  Beast WSS transport + client facade (own IO thread)
+#   fountainer-cli     command-line tool on the public API
 #
-# Optionen:
-#   FOUNTAINER_BUILD_EXAMPLES       Beispielprogramme bauen (Default ON)
-#   FOUNTAINER_BUILD_TESTS          Unit-Tests + Hardware-Test bauen (Default ON)
-#   FOUNTAINER_RUN_TESTS_ON_BUILD   Unit-Tests bei jedem Build ausfuehren, ein
-#                                   Fehlschlag laesst den Build scheitern
-#                                   (Default ON; als Subprojekt OFF)
+# Options:
+#   FOUNTAINER_BUILD_EXAMPLES       build the example programs (default ON)
+#   FOUNTAINER_BUILD_TESTS          build unit tests + hardware test (default ON)
+#   FOUNTAINER_RUN_TESTS_ON_BUILD   run the unit tests on every build; a
+#                                   failure fails the build
+#                                   (default ON; OFF as a subproject)
 cmake_minimum_required(VERSION 3.20)
 
 project(
@@ -28,7 +28,7 @@ set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-if(POLICY CMP0167)   # ab CMake 3.30: FindBoost-Modul ist deprecated -> BoostConfig
+if(POLICY CMP0167)   # from CMake 3.30: the FindBoost module is deprecated -> BoostConfig
     cmake_policy(SET CMP0167 NEW)
 endif()
 find_package(Boost CONFIG REQUIRED COMPONENTS system)
@@ -37,7 +37,7 @@ find_package(Threads REQUIRED)
 
 add_compile_options(-Wall -Wextra -Wpedantic -Wshadow)
 
-# --- Core: Protokoll, Datenpunkte, Domaenenservices — asio-frei --------------
+# --- Core: protocol, datapoints, domain services — asio-free -----------------
 add_library(
     fountainer_core STATIC
 
@@ -78,7 +78,7 @@ target_link_libraries(
         Threads::Threads
 )
 
-# --- Client: Beast-Transport + Fassade ---------------------------------------
+# --- Client: Beast transport + facade ----------------------------------------
 add_library(
     fountainer_client STATIC
 
@@ -98,20 +98,21 @@ target_link_libraries(
 add_library(fountainer::core ALIAS fountainer_core)
 add_library(fountainer::client ALIAS fountainer_client)
 
-# --- Werkzeug ----------------------------------------------------------------
+# --- Tool --------------------------------------------------------------------
 add_executable(fountainer-cli apps/fountainer-cli/main.cpp)
 target_link_libraries(fountainer-cli PRIVATE fountainer_client)
 
 # --- Installation --------------------------------------------------------------
-# cmake --install <build> [--prefix <ziel>]: Bibliotheken, Header, CLI und das
-# CMake-Paket, mit dem andere Projekte find_package(fountainer) nutzen.
-# Als Subprojekt wird nichts installiert.
+# cmake --install <build> [--prefix <dest>]: libraries, headers, CLI and the
+# CMake package that lets other projects use find_package(fountainer).
+# Nothing is installed as a subproject.
 if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
     include(GNUInstallDirs)
     include(CMakePackageConfigHelpers)
 
-    # Exportnamen ohne Praefix, damit die Targets fountainer::core und
-    # fountainer::client heissen (wie die ALIAS-Targets im Subprojekt).
+    # Export names without prefix so that the targets are called
+    # fountainer::core and fountainer::client (like the ALIAS targets in the
+    # subproject).
     set_target_properties(fountainer_core PROPERTIES EXPORT_NAME core)
     set_target_properties(fountainer_client PROPERTIES EXPORT_NAME client)
 
@@ -139,31 +140,31 @@ if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
             DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/fountainer)
 endif()
 
-# --- Beispiele ---------------------------------------------------------------
-option(FOUNTAINER_BUILD_EXAMPLES "Beispielprogramme bauen" ON)
+# --- Examples ----------------------------------------------------------------
+option(FOUNTAINER_BUILD_EXAMPLES "Build the example programs" ON)
 if(FOUNTAINER_BUILD_EXAMPLES)
     foreach(example simple_client polling_client config_editor)
         add_executable(example_${example} examples/${example}.cpp)
         target_link_libraries(example_${example} PRIVATE fountainer_client)
     endforeach()
 
-    # Kommentiertes Lehrbeispiel (Klasse DeviceExample): die komplette API
-    # von connect() bis disconnect() an einem echten Geraet.
+    # Annotated teaching example (class DeviceExample): the complete API
+    # from connect() to disconnect() on a real device.
     add_executable(example_class examples/device_example.cpp)
     target_link_libraries(example_class PRIVATE fountainer_client)
 endif()
 
 # --- Tests -------------------------------------------------------------------
-# Als Subprojekt (add_subdirectory, z. B. Simulator) laufen die Tests nicht
-# automatisch mit - der einbindende Build soll davon nicht abhaengen.
+# As a subproject (add_subdirectory, e.g. simulator) the tests do not run
+# automatically - the including build should not depend on them.
 if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
     set(_fountainer_top_level ON)
 else()
     set(_fountainer_top_level OFF)
 endif()
-option(FOUNTAINER_BUILD_TESTS "Unit-Tests und Hardware-Test bauen" ON)
+option(FOUNTAINER_BUILD_TESTS "Build the unit tests and the hardware test" ON)
 option(FOUNTAINER_RUN_TESTS_ON_BUILD
-       "Unit-Tests bei jedem Build ausfuehren (Fehlschlag = Build-Fehler)"
+       "Run the unit tests on every build (failure = build error)"
        ${_fountainer_top_level})
 
 if(FOUNTAINER_BUILD_TESTS)

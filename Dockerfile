@@ -2,9 +2,9 @@
 # Copyright (c) 2026 Melowsyne Unipessoal Lda
 # Author: Sascha G. Eurich <se@melowsyne.com>
 #
-# Toolchain- und Laufzeit-Image fuer den fountainer_client.
-# Quellcode, Zertifikate und Build-Verzeichnis kommen per Volume herein
-# (siehe docker-compose.yml) — das Image enthaelt bewusst keinen Code.
+# Toolchain and runtime image for the fountainer_client.
+# Source code, certificates and build directory come in via volumes
+# (see docker-compose.yml) — the image deliberately contains no code.
 FROM debian:trixie-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \

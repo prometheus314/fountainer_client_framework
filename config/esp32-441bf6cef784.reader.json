@@ -1,5 +1,5 @@
 {
-  "_comment": "Devkit esp32-441bf6cef784 (FNT-000002) \u2014 Rolle 'reader' (Testkampagne). DHCP-IP vor Nutzung pruefen; NIE 192.168.1.51.",
+  "_comment": "Devkit esp32-441bf6cef784 (FNT-000002) \u2014 role 'reader' (test campaign). Check the DHCP IP before use; NEVER 192.168.1.51.",
   "device": {
     "host": "192.168.1.101",
     "port": 4443,

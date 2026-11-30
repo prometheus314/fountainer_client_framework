@@ -1,5 +1,5 @@
 {
-  "_comment": "VORLAGE — host ist absichtlich ein Platzhalter. Geraete-ID, Seriennummer und HMAC-Schluesseldatei des Geraets eintragen. NIEMALS die Produktionspumpe (192.168.1.51) eintragen!",
+  "_comment": "TEMPLATE — host is deliberately a placeholder. Enter the device ID, serial number and HMAC key file of the device. NEVER enter the production pump (192.168.1.51)!",
 
   "device": {
     "host": "GERAETE-IP-EINTRAGEN.invalid",

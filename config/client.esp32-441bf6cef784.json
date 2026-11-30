@@ -1,5 +1,5 @@
 {
-  "_comment": "USB-Devkit esp32-441bf6cef784 / FNT-000002 (Serial 00464E5400000002). DHCP-IP pruefen! NIE 192.168.1.51 (Produktionspumpe).",
+  "_comment": "USB devkit esp32-441bf6cef784 / FNT-000002 (Serial 00464E5400000002). Check the DHCP IP! NEVER 192.168.1.51 (production pump).",
   "device": {
     "host": "192.168.1.101",
     "port": 4443,
