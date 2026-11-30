@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Copyright (c) 2026 Melowsyne Unipessoal Lda, All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Melowsyne Unipessoal Lda
+# Author: Sascha G. Eurich <se@melowsyne.com>
 #
 # Integrationstest des Frameworks gegen das Fake-Device (tools/fake_device.py,
 # Geraeterolle mit fountain_proto als Protokollreferenz).
@@ -9,7 +11,7 @@
 # Szenarien:
 #   1. Unit-Tests im Container
 #   2. connect() == Fountain RUNNING; info liefert die Geraeteidentitaet
-#   3. read-all (126 explizite Namen)
+#   3. read-all (alle Katalognamen explizit)
 #   4. write + Readback, Remote-Rejection als Ergebnis
 #   5. Log-Pull mit Pagination (gekuerzte Batches)
 #   6. command set_state
@@ -18,6 +20,8 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
+# Testbed-PKI fuer das Fake-Device, sein Port und die Client-Konfiguration
+# (Pfad innerhalb des Containers), die auf das Fake-Device zeigt.
 CA="../DO_NOT_COMMIT/CA/root/certs/ca.crt.pem"
 CERT="../DO_NOT_COMMIT/CA/server/server.crt.pem"
 KEY="../DO_NOT_COMMIT/CA/server/server.key.pem"
@@ -25,16 +29,25 @@ KEY_PW="${TLS_KEY_PASSWORD:-change-me}"
 PORT=4444
 CFG=/app/config/client.fake.json
 
+# fail: Meldung nach stderr, aufraeumen, Skript mit Exit 1 beenden.
+# ok: bestandenes Szenario melden.
 fail() { echo "FAIL: $*" >&2; cleanup; exit 1; }
 ok()   { echo "OK:   $*"; }
 
+# PID des laufenden Fake-Device; leer = keines gestartet.
 FAKE_PID=""
+# Beendet das Fake-Device (falls gestartet) und entfernt den
+# watch-Container aus Szenario 7. Laeuft auch bei jedem Skriptende (trap)
+# und darf mehrfach gerufen werden.
 cleanup() {
     [ -n "${FAKE_PID}" ] && kill "${FAKE_PID}" 2>/dev/null || true
     docker rm -f fcf_it_watch >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
+# Startet das Fake-Device im Hintergrund (mit --push, Ausgabe nach
+# /tmp/fake_device.log), merkt die PID und bricht ab, wenn der Prozess
+# nach 2 s nicht mehr lebt.
 start_fake() {
     python3 tools/fake_device.py --port "${PORT}" --ca "${CA}" --cert "${CERT}" \
         --key "${KEY}" --key-password "${KEY_PW}" --push \
@@ -44,6 +57,8 @@ start_fake() {
     kill -0 "${FAKE_PID}" || fail "fake_device startet nicht (s. /tmp/fake_device.log)"
 }
 
+# Ruft die CLI einmalig im Container mit der Fake-Konfiguration auf;
+# stdout und stderr landen gemeinsam in der Ausgabe.
 cli() {
     CLIENT_CONFIG="${CFG}" docker compose run --rm client runonly "$@" 2>&1
 }
@@ -66,8 +81,8 @@ ok "connect() == RUNNING, ConnectionInfo vollstaendig"
 
 echo "== 3. read-all =="
 out="$(cli read-all)" || fail "read-all"
-echo "${out}" | grep -q "^126 datapoints" || fail "read-all: nicht 126 Datenpunkte"
-ok "read-all liefert alle 126 Datenpunkte"
+echo "${out}" | grep -q "^141 datapoints" || fail "read-all: nicht 141 Datenpunkte"
+ok "read-all liefert alle 141 Datenpunkte"
 
 echo "== 4. write =="
 out="$(cli write Fon_Min_Pressure=2.2)" || fail "write"
@@ -87,6 +102,9 @@ out="$(cli command set_state Off)" || fail "command"
 echo "${out}" | grep -q "set_state: applied" || fail "command: nicht applied"
 ok "command set_state Off"
 
+# Dauerlaeufer (watch) im Hintergrund starten, Fake-Device beenden und neu
+# starten; im Containerlog muessen ein Reconnect-Versuch und mindestens
+# zwei erfolgreiche Handshakes stehen.
 echo "== 7. Reconnect =="
 CLIENT_CONFIG="${CFG}" docker compose run --name fcf_it_watch -d client \
     runonly watch 1000 System_Uptime >/dev/null 2>&1

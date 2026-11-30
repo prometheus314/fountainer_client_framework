@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-# Copyright (c) 2026 Melowsyne Unipessoal Lda, All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Melowsyne Unipessoal Lda
+# Author: Sascha G. Eurich <se@melowsyne.com>
 #
 # fake_device.py — emuliert den LOKALEN WSS-Server der Firmware fuer
 # Integrationstests des C++-Frameworks, wenn kein Geraet verfuegbar ist.
@@ -36,13 +38,14 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..",
 from fountain_proto import auth as fp_auth          # noqa: E402
 from fountain_proto.envelope import build_message   # noqa: E402
 
+# Feste Identitaet und Auth-Parameter des emulierten Geraets; der Client
+# muss denselben kid und Schluessel konfiguriert haben.
 DEVICE_ID = "esp32-fake01"
-SERIAL = "000001C0C01FA82A"
+SERIAL = "0000000000000F01"   # fiktive Seriennummer des Fake-Geraets
 KID = "1"
 KEY = bytes(range(32))   # Testbed-Golden-Key 000102...1f
 FW = "4.34.0-fake"
 
-sys.path.insert(0, os.path.dirname(__file__))
 
 # Datenpunkt-Store aus dem generierten Katalog des Clients ableiten — eine
 # Quelle der Wahrheit auch fuer den Fake.
@@ -50,11 +53,17 @@ import re                                            # noqa: E402
 
 GENERATED = os.path.join(os.path.dirname(__file__), "..",
                          "include/fountainer/datapoints/generated.hpp")
+# Eine Zeile der Deskriptortabelle: Index, Name, Typ, Zugriff, Persistenz,
+# NVS-ID, Default, Min, Max (danach folgen die UI-Metadaten).
 DESC_RE = re.compile(
     r'\{(\d+), "([A-Za-z0-9_]+)", DatapointType::(\w+), Access::(\w+), '
     r'Persistence::(\w+), (\d+), ([^,]+), ([^,]+), ([^,]+), \{')
 
 
+# Liest die Deskriptorzeilen aus generated.hpp und liefert pro Datenpunkt
+# Typ, Zugriff, Persistenz, Default und Wertebereich (name -> dict). Bricht
+# ab, wenn weniger als 100 Datenpunkte erkannt werden — dann passt das
+# Zeilenformat des Generators nicht mehr zum regulaeren Ausdruck.
 def parse_catalog():
     points = {}
     with open(GENERATED, encoding="utf-8") as f:
@@ -64,6 +73,8 @@ def parse_catalog():
                 continue
             idx, name, typ, access, persist, nvs, default, lo, hi = m.groups()
 
+            # C++-Zahlentoken -> float; kDatapointUnbounded (keine Grenze /
+            # kein Default) wird zu NaN.
             def num(token):
                 token = token.strip()
                 if token == "kDatapointUnbounded":
@@ -79,9 +90,14 @@ def parse_catalog():
     return points
 
 
+# Katalog einmal beim Import laden (name -> Metadaten).
 CATALOG = parse_catalog()
 
 
+# Startwert eines Datenpunkts im Wire-Format des jeweiligen Typs: Strings
+# bekommen "fake" (RW) bzw. die Firmwareversion (RO), die Seriennummer den
+# festen Wert, U64 einen 16-stelligen Hex-String, alle uebrigen ihren
+# Katalog-Default (ohne Default: 0 bzw. false).
 def initial_value(name, meta):
     if name == "Device_Serial_Number":
         return SERIAL
@@ -97,19 +113,31 @@ def initial_value(name, meta):
     return d if meta["type"] == "F32" else int(d)
 
 
+# Zustand und Verhalten des emulierten Geraets: Datenpunkt-Store, Logpuffer
+# und die Protokollabwicklung einer Verbindung in der Geraeterolle (c2s).
+# Der Store ueberlebt Verbindungen, solange der Prozess laeuft.
 class FakeDevice:
+    # push: nach dem Handshake spontane dp_reports/device_alerts senden.
+    # Legt den Store mit Startwerten und 199 Logrecords (seq 1..199) an.
     def __init__(self, push: bool):
         self.push = push
         self.store = {n: initial_value(n, m) for n, m in CATALOG.items()}
-        self.log_seq = 1
         self.logs = [self._record(i) for i in range(1, 200)]
         self.busy = asyncio.Lock()   # 1 Slot wie LOCAL_SERVER_MAX_CLIENTS=1
 
+    # Ein synthetischer Logrecord mit den Kurzfeldern eines log_batch
+    # (s = Sequenznummer, u, ev, mod, lvl, t = Text).
     def _record(self, seq):
         return {"s": seq, "u": 1000 + seq, "ev": 7, "mod": 2, "lvl": 3,
                 "t": f"fake record {seq}"}
 
     # ----- dp_write mit Firmware-Validierung ------------------------------
+    # Prueft jeden Eintrag des Batches gegen den Katalog (unknown_name,
+    # read_only, type_mismatch, too_long, out_of_range). Bei mindestens
+    # einem Fehler wird NICHTS uebernommen: status "rejected" + errors je
+    # Name. Sonst alles auf einmal: status "applied" + readback. Die
+    # Pseudo-Datenpunkte Network_Save und Log_Command werden nicht
+    # gespeichert; Network_Save wird als "network_save" zurueckgemeldet.
     def apply_write(self, dp: dict) -> dict:
         result: dict = {}
         batch = dict(dp)
@@ -169,6 +197,10 @@ class FakeDevice:
                               if name in self.store}
         return result
 
+    # Fuehrt ein command aus: set_state mit gueltigem Zielzustand schaltet
+    # nur Fon_Relay_Output (true genau bei "On"); die uebrigen bekannten
+    # Kommandos werden ohne Wirkung bestaetigt. Alles andere, auch set_state
+    # mit ungueltigem Ziel, wird als unknown_command abgelehnt.
     def apply_command(self, msg: dict) -> dict:
         command = msg.get("command")
         target = msg.get("target_state")
@@ -180,6 +212,10 @@ class FakeDevice:
             return {"status": "applied"}
         return {"status": "rejected", "error": "unknown_command"}
 
+    # Body eines log_batch. prev=True (log_read_prev): hoechstens 8 Records
+    # des "vorigen Boots" (boot_id 41). Sonst alle Records mit s > since,
+    # absichtlich auf 40 pro Batch gekuerzt, damit der Client ueber next_seq
+    # weiterblaettern muss.
     def fill_log_batch(self, since, max_records, prev):
         if prev:
             return {"boot_id": 41, "available": True,
@@ -197,6 +233,9 @@ class FakeDevice:
         }
 
     # ----- eine Verbindung ------------------------------------------------
+    # Handler pro eingehender WebSocket-Verbindung. Laeuft bereits eine
+    # Session, wird die neue Verbindung sofort wieder geschlossen (nur ein
+    # Slot); sonst belegt sie den Slot fuer die Dauer von _session().
     async def session(self, ws):
         if self.busy.locked():
             print("[fake] slot busy -> reject", flush=True)
@@ -205,15 +244,24 @@ class FakeDevice:
         async with self.busy:
             await self._session(ws)
 
+    # Kompletter Ablauf einer Session aus Geraetesicht: hello senden,
+    # hello_ack abwarten (Ablehnung -> Close 4004), signierten ota_check als
+    # Proof senden, OTA-Antwort abwarten (sonst Close 4000), danach Requests
+    # des Clients beantworten, bis die Verbindung endet. Zaehler, Nonces und
+    # Replay-Schutz gelten nur fuer diese eine Verbindung.
     async def _session(self, ws):
         server_nonce = None
         client_nonce = "RkFLRV9DTElFTlRfTk9OQ0U="
         c2s_seq = 0
         replay = fp_auth.AntiReplay()
 
+        # Wanduhrzeit in Millisekunden fuer das Envelope-Feld "ts".
         def now_ms():
             return int(time.time() * 1000)
 
+        # Baut eine c2s-Nachricht und sendet sie; signiert wird nur der
+        # ota_check (mit fortlaufendem c2s-Zaehler und beiden Nonces).
+        # Liefert das Awaitable von ws.send zurueck.
         def send_signed(name, body, msg_id=None, in_reply_to=None):
             nonlocal c2s_seq
             msg = build_message(name, body, serial=SERIAL, msg_id=msg_id,
@@ -262,6 +310,9 @@ class FakeDevice:
                 mtype = msg.get("type")
                 reply_to = msg.get("msg_id")
 
+                # True nur, wenn die aktuelle Nachricht ein auth-Objekt
+                # traegt, die s2c-MAC stimmt und der Zaehler streng
+                # gestiegen ist (Replay-Schutz).
                 def verified():
                     if "auth" not in msg:
                         return False
@@ -274,6 +325,8 @@ class FakeDevice:
                         return False
                     return replay.check(msg["auth"]["seq"])
 
+                # dp_read braucht keine Signatur; unbekannte Namen werden
+                # im Feld "unknown" gemeldet.
                 if mtype == "dp_read":
                     names = msg.get("names") or []
                     if names:
@@ -294,6 +347,8 @@ class FakeDevice:
                     out = build_message("dp_report", body, serial=SERIAL,
                                         in_reply_to=reply_to, ts=now_ms())
                     await ws.send(json.dumps(out, separators=(",", ":")))
+                # dp_write/command: ohne gueltige Signatur wird mit
+                # status "rejected", error "auth" geantwortet.
                 elif mtype == "dp_write":
                     result = (self.apply_write(msg.get("dp") or {}) if verified()
                               else {"status": "rejected", "error": "auth"})
@@ -306,6 +361,9 @@ class FakeDevice:
                     out = build_message("command_result", result, serial=SERIAL,
                                         in_reply_to=reply_to, ts=now_ms())
                     await ws.send(json.dumps(out, separators=(",", ":")))
+                # Log-Pull: unsignierte Anfragen bleiben OHNE Antwort (der
+                # Client laeuft in den Timeout); max_records wird auf 128
+                # begrenzt.
                 elif mtype in ("log_read", "log_read_prev"):
                     if not verified():
                         continue
@@ -329,6 +387,10 @@ class FakeDevice:
                 push_task.cancel()
             print("[fake] session closed", flush=True)
 
+    # Hintergrundtask bei --push: zaehlt alle 3 s System_Uptime hoch und
+    # sendet einen spontanen dp_report (mit eigenem seq, ohne in_reply_to);
+    # jeder fuenfte Durchlauf schickt zusaetzlich einen device_alert. Laeuft,
+    # bis die Session den Task abbricht.
     async def _pusher(self, ws):
         seq = 0
         while True:
@@ -348,6 +410,9 @@ class FakeDevice:
                 await ws.send(json.dumps(alert, separators=(",", ":")))
 
 
+# Kommandozeile auswerten, TLS-Serverkontext mit Pflicht-Clientzertifikat
+# aufbauen und den WSS-Server (Subprotocol "fountain", Frames bis 64 KiB)
+# starten. Laeuft, bis der Prozess beendet wird.
 async def main():
     import websockets
 

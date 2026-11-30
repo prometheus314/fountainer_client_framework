@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-# Copyright (c) 2026 Melowsyne Unipessoal Lda, All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Melowsyne Unipessoal Lda
+# Author: Sascha G. Eurich <se@melowsyne.com>
 """fuzz_maintenance.py — adversariale Testkampagne gegen den LOKALEN Fountain-
 Server eines Devkits (Port 4443). Baut auf fountain_proto (DeviceSession) auf,
 also der Fountain-SERVER-Rolle, genau wie local_maintenance_client.py.
@@ -26,11 +28,9 @@ TLS-Teardown-Latenz gegen das 2-Slot-Limit.
 """
 import argparse
 import asyncio
-import copy
 import json
 import ssl
 import sys
-import time
 from pathlib import Path
 
 import websockets
@@ -44,7 +44,10 @@ from fountain_proto.devices import DeviceRegistry       # noqa: E402
 from fountain_proto.envelope import build_message       # noqa: E402
 from fountain_proto.session import DeviceSession        # noqa: E402
 
+# Testbed-PKI (CA und Client-Zertifikat des Service-Tools).
 CA = SERVER.parent / "DO_NOT_COMMIT" / "CA"
+# Sicherheitssperre: diese Hosts werden nie angesprochen, und nur diese
+# device_id ist als Ziel zugelassen (Pruefung in main()).
 FORBIDDEN_HOSTS = {"192.168.1.51"}
 ALLOWED_DEVICE = "fnt-000001"
 
@@ -72,9 +75,12 @@ BASELINE = {
 RW_STR = ["Network_SSID"]      # STR RW (DP_STR_MAX = 64)
 RW_BOOL = ["Fon_Pressure_Manual"]
 
+# Zaehler aller Einzelpruefungen der Kampagne (bestimmen den Exit-Code).
 PASS, FAIL = 0, 0
 
 
+# Wertet eine Einzelpruefung aus: Ergebniszeile ausgeben und PASS bzw. FAIL
+# hochzaehlen. Bricht die Kampagne bei einem Fehlschlag nicht ab.
 def check(cond, label):
     global PASS, FAIL
     if cond:
@@ -89,6 +95,9 @@ def check(cond, label):
 PACE = 0.25
 
 
+# Getakteter dp_write: wartet PACE, damit das Rate-Limit des Geraets nicht
+# greift. Ein Timeout wird nicht geworfen, sondern als Pseudo-Ergebnis
+# {"status": "timeout"} geliefert — die Pruefung schlaegt dann fehl.
 async def dpw(s, dp):
     await asyncio.sleep(PACE)
     try:
@@ -97,6 +106,8 @@ async def dpw(s, dp):
         return {"status": "timeout"}
 
 
+# Getaktetes command mit beliebigen Zusatzfeldern (kw); Timeout wie bei
+# dpw() als {"status": "timeout"}.
 async def cmd(s, name, **kw):
     await asyncio.sleep(PACE)
     try:
@@ -105,6 +116,8 @@ async def cmd(s, name, **kw):
         return {"status": "timeout"}
 
 
+# Getakteter dp_read; bei Timeout kommt ein leeres {"dp": {}} zurueck,
+# sodass Aufrufer ohne Sonderfall auf ["dp"] zugreifen koennen.
 async def dpr(s, names):
     await asyncio.sleep(PACE)
     try:
@@ -113,6 +126,9 @@ async def dpr(s, names):
         return {"dp": {}}
 
 
+# TLS-Clientkontext fuer mTLS: prueft das Geraetezertifikat gegen die
+# Testbed-CA und weist sich mit dem Zertifikat service-tool-01 aus. Die
+# Hostnamenpruefung ist aus, weil das Geraet per IP angesprochen wird.
 def tls_context():
     c = ssl.create_default_context(ssl.Purpose.SERVER_AUTH,
                                    cafile=str(CA / "root" / "certs" / "ca.crt.pem"))
@@ -122,6 +138,9 @@ def tls_context():
     return c
 
 
+# Empfangsschleife einer Verbindung: reicht jeden JSON-Frame an die
+# DeviceSession weiter (Antwortkorrelation). Nicht parsbare Frames werden
+# uebergangen; die Schleife endet still, wenn die Verbindung schliesst.
 async def recv_loop(ws, sess):
     try:
         async for raw in ws:
@@ -135,10 +154,14 @@ async def recv_loop(ws, sess):
 
 class Conn:
     """Eine verbundene, per Handshake etablierte Fountain-Session."""
+    # Merkt nur die Zieldaten; verbunden wird erst in __aenter__.
     def __init__(self, host, port, device):
         self.host, self.port, self.device = host, port, device
         self.ws = self.sess = self.task = None
 
+    # Baut WSS + mTLS auf, fuehrt den Fountain-Handshake in der Server-Rolle
+    # durch und startet die Empfangsschleife. Bis zu 5 Versuche mit je 3 s
+    # Pause; danach RuntimeError mit dem letzten Fehler.
     async def __aenter__(self):
         uri = f"wss://{self.host}:{self.port}/ws"
         # Der lokale Server hat nur 2 Slots; nach dichter Wechsellast koennen
@@ -166,6 +189,9 @@ class Conn:
                 await asyncio.sleep(3)
         raise RuntimeError(f"Verbindung nach Retries fehlgeschlagen: {last}")
 
+    # Empfangsschleife abbrechen und den WebSocket schliessen, damit das
+    # Geraet den Slot wieder freigibt. Exceptions aus dem with-Block werden
+    # nicht unterdrueckt.
     async def __aexit__(self, *exc):
         if self.task:
             self.task.cancel()
@@ -173,6 +199,9 @@ class Conn:
             await self.ws.close()
 
     # Rohe (selbst signierte) s2c-Control-Nachricht senden — fuer P3-Tamper.
+    # Umgeht die DeviceSession: der Aufrufer bestimmt seq selbst (Replay),
+    # und tamper darf die fertig signierte Nachricht vor dem Senden
+    # verfaelschen. Auf eine Antwort wird nicht gewartet.
     async def send_signed_raw(self, name, body, *, seq, tamper=None):
         s = self.sess
         msg = build_message(name, body, msg_id=f"raw-{seq}")
@@ -187,6 +216,14 @@ class Conn:
 # ---------------------------------------------------------------------------
 # P1 — dp_write-Wertfuzzing
 # ---------------------------------------------------------------------------
+# Testet die Wertvalidierung von dp_write auf einer Session. Erwartet:
+# gueltige Werte -> "applied"; Werte ueber Max / unter Min, falscher JSON-
+# Typ, "inf" als String, zu langer String, unbekannter oder Read-only-
+# Datenpunkt -> "rejected"; ein integraler Float (10.0) fuer einen
+# Ganzzahl-Datenpunkt -> "applied". Zum Schluss die Atomaritaet: ein Batch
+# mit einem gueltigen und einem ungueltigen Wert wird komplett verworfen,
+# der gueltige Datenpunkt behaelt nachweislich (Read davor/danach) seinen
+# alten Wert.
 async def phase_values(conn):
     print("P1 dp_write-Wertfuzzing:")
     s = conn.sess
@@ -241,6 +278,13 @@ async def phase_values(conn):
 # ---------------------------------------------------------------------------
 # P2 — command-Fuzzing
 # ---------------------------------------------------------------------------
+# Testet die Validierung von command auf einer Session. Erwartet:
+# set_state mit gueltigem Ziel -> "applied"; unbekannter Zielzustand,
+# fehlendes target_state und unbekanntes Kommando -> "rejected". Fuer
+# turn_on_duration (normaler und absurd grosser Wert) genuegt eine
+# definierte Antwort (applied oder rejected, kein Timeout); eine Ablehnung
+# des normalen Werts darf nicht unknown_command lauten. Zum Schluss wird
+# wieder set_state Auto gesendet (sicherer Endzustand, ungeprueft).
 async def phase_commands(conn):
     print("P2 command-Fuzzing:")
     s = conn.sess
@@ -273,31 +317,47 @@ async def phase_commands(conn):
 # P3 — Protokoll-/Transport-Fuzzing (jeweils frische Session, Geraet muss
 #      stabil bleiben)
 # ---------------------------------------------------------------------------
+# Testet die Robustheit gegen kaputte Frames, je Fall auf einer frischen
+# Session: (a) vier Nicht-JSON-Frames — erwartet wird, dass das Geraet die
+# Session nach 3 Strikes schliesst; (b) ein Frame > 4096 Bytes — erwartet
+# wird ein Close wegen des Frame-Limits; (c) Control-Frames mit falscher
+# MAC, falschem kid und wiederholtem seq — erwartet wird, dass sie
+# verworfen werden und die Session weiter auf dp_read antwortet;
+# (d) ein Binaerframe — erwartet wird, dass er ignoriert wird.
+# (a) und (b) schlagen fehl, wenn das Geraet die Session nicht innerhalb
+# von 5 s schliesst.
 async def phase_protocol(host, port, device):
     print("P3 Protokoll-/Transport-Fuzzing:")
 
     # (a) kaputtes JSON: 3 Strikes -> Close. Danach Geraet noch erreichbar.
     async with Conn(host, port, device) as c:
-        alive = True
+        closed = False
         try:
             for _ in range(4):
                 await c.ws.send("das ist kein json {{{")
                 await asyncio.sleep(0.2)
             # Nach 3 Strikes schliesst das Geraet die Session.
             await asyncio.wait_for(c.ws.wait_closed(), timeout=5)
-        except Exception:
-            alive = False
-        check(True, "kaputtes JSON -> Session geschlossen (kein Crash)")
+            closed = True
+        except websockets.ConnectionClosed:
+            closed = True   # schon waehrend des Sendens geschlossen
+        except asyncio.TimeoutError:
+            closed = False  # Geraet hat die Session offen gelassen
+        check(closed, "kaputtes JSON -> Session geschlossen (kein Crash)")
 
     # (b) Uebergroesse > 4096 -> Frame-Limit -> Close.
     async with Conn(host, port, device) as c:
+        closed = False
         try:
             await c.ws.send(json.dumps({"v": 2, "type": "dp_read",
                                         "names": [], "pad": "A" * 5000}))
             await asyncio.wait_for(c.ws.wait_closed(), timeout=5)
-        except Exception:
-            pass
-        check(True, "Uebergroesse >4096 -> Close (kein Crash)")
+            closed = True
+        except websockets.ConnectionClosed:
+            closed = True
+        except asyncio.TimeoutError:
+            closed = False
+        check(closed, "Uebergroesse >4096 -> Close (kein Crash)")
 
     # (c) falsche MAC / kid / Replay auf einer gueltigen Session.
     async with Conn(host, port, device) as c:
@@ -331,6 +391,12 @@ async def phase_protocol(host, port, device):
 # ---------------------------------------------------------------------------
 # P4 — gleichzeitige Requests auf EINER Session
 # ---------------------------------------------------------------------------
+# Testet die Antwortkorrelation bei fuenf gleichzeitig abgesetzten
+# Requests (dp_read, 2x dp_write, command, log_read) auf einer Session.
+# Erwartet: jeder Request bekommt seine eigene Antwort, keiner endet mit
+# einer Exception (Timeout, falsche Zuordnung); Statusfelder sind nur
+# "applied" oder "rejected" (sonst AssertionError, der die Kampagne
+# abbricht).
 async def phase_parallel(conn):
     print("P4 Parallel-Requests (eine Session):")
     s = conn.sess
@@ -344,15 +410,20 @@ async def phase_parallel(conn):
     )
     ok = all(not isinstance(r, Exception) for r in results)
     check(ok, "5 gleichzeitige Requests korrekt korreliert (keine Exceptions)")
-    for r in results:
-        if isinstance(r, dict):
-            st = r.get("status")
-            assert st in (None, "applied", "rejected"), r
+    statuses_ok = all(r.get("status") in (None, "applied", "rejected")
+                      for r in results if isinstance(r, dict))
+    check(statuses_ok, "alle Antworten tragen einen gueltigen Status")
 
 
 # ---------------------------------------------------------------------------
 # P5 — zwei parallele Sessions, ueberlappende Constrained-Writes
 # ---------------------------------------------------------------------------
+# Testet die Cross-Field-Validierung unter Konkurrenz: zwei gleichzeitige
+# Sessions schreiben je 24-mal widerspruechliche Werte, A auf
+# Fon_Min_Pressure, B auf Fon_Max_Pressure. Erwartet: das Geraet lehnt
+# jeden Write ab, der Min >= Max ergaebe, sodass in fuenf anschliessenden
+# Reads stets Min < Max gilt, und beide Sessions bleiben benutzbar. Wie
+# viele Writes angenommen werden, ist nicht festgelegt (nur Ausgabe).
 async def phase_sessions(host, port, device):
     print("P5 Konkurrenz zweier Sessions (Cross-Field-Constraint):")
     async with Conn(host, port, device) as a, Conn(host, port, device) as b:
@@ -363,6 +434,8 @@ async def phase_sessions(host, port, device):
 
         applied = {"a": 0, "b": 0}
 
+        # Schreibt die Werte nacheinander auf einen Datenpunkt und zaehlt
+        # unter tag die angenommenen Writes; Fehler werden uebergangen.
         async def hammer(tag, conn, key, values):
             # Getaktet unter das Rate-Limit (5/s pro Session).
             for v in values:
@@ -401,6 +474,8 @@ async def phase_sessions(host, port, device):
 # ---------------------------------------------------------------------------
 # P6 — Web-UI-Anfragemuster
 # ---------------------------------------------------------------------------
+# Datenpunkte, die die Web-UI beim Oeffnen der Konfigurationsseite in
+# einem benannten dp_read abfragt.
 CONFIG_SNAPSHOT_NAMES = [
     "Network_DHCP", "Network_IP_Address", "Network_Subnetmask",
     "Network_Gateway", "Network_Server", "Network_Server_Port", "Network_SSID",
@@ -409,6 +484,11 @@ CONFIG_SNAPSHOT_NAMES = [
 ]
 
 
+# Spielt das Anfragemuster der Web-UI auf einer Session nach: benannter
+# Config-Snapshot, drei Runden Log-Polling ueber next_seq und mittendrin
+# ein Benutzerklick (set_state Auto, dp_write). Erwartet: der Snapshot
+# liefert ein dp-Objekt, das Log-Polling laeuft ohne Fehler durch, command
+# und dp_write werden "applied".
 async def phase_websim(conn):
     print("P6 Webserver-Anfragesimulation:")
     s = conn.sess
@@ -423,7 +503,7 @@ async def phase_websim(conn):
         got += len(recs)
         last = lb.get("next_seq", last)
         await asyncio.sleep(0.5)
-    check(got >= 0 and isinstance(last, int), f"Log-Poller ok ({got} Records)")
+    check(isinstance(last, int), f"Log-Poller ok ({got} Records)")
     # Klick mittendrin: set_state + dp_write
     r = await s.command("set_state", target_state="Auto")
     check(r.get("status") == "applied", "UI-Klick set_state Auto -> applied")
@@ -435,6 +515,11 @@ async def phase_websim(conn):
 # ---------------------------------------------------------------------------
 # P7 — Flood / Rate-Limit
 # ---------------------------------------------------------------------------
+# Testet das Rate-Limit: 200 unsignierte dp_read ohne Pause auf einer
+# Session, die Antworten werden nicht ausgewertet. Erwartet: das Geraet
+# uebersteht die Flut (ob es die Session dabei schliesst, ist egal und
+# wird nur protokolliert) und nimmt danach eine neue Session an, die auf
+# dp_read antwortet. Nur diese zweite Pruefung kann fehlschlagen.
 async def phase_flood(host, port, device):
     print("P7 Flood / Rate-Limit:")
     async with Conn(host, port, device) as c:
@@ -455,6 +540,10 @@ async def phase_flood(host, port, device):
 
 
 # ---------------------------------------------------------------------------
+# Einstieg: Argumente pruefen, Sicherheitssperre durchsetzen (gesperrter
+# Host oder fremde device_id -> sofortiger Abbruch), Geraetedaten aus der
+# Registry laden und die gewaehlte(n) Phase(n) ausfuehren. Rueckgabe 1,
+# sobald mindestens eine Pruefung fehlgeschlagen ist, sonst 0.
 async def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("phase", choices=["values", "commands", "protocol",
@@ -479,11 +568,15 @@ async def main():
     print(f"# fuzz_maintenance {args.phase} -> {args.device} @ "
           f"wss://{args.host}:{args.port}/ws\n")
 
+    # single: Phasen, die eine fertige Session bekommen; multi: Phasen,
+    # die ihre Verbindungen selbst auf- und abbauen.
     single = {"values": phase_values, "commands": phase_commands,
               "parallel": phase_parallel, "websim": phase_websim}
     multi = {"protocol": phase_protocol, "sessions": phase_sessions,
              "flood": phase_flood}
 
+    # Fuehrt eine Phase aus und oeffnet fuer single-Phasen vorher genau
+    # eine Session, die danach wieder geschlossen wird.
     async def run_phase(name):
         if name in single:
             async with Conn(args.host, args.port, device) as c:
