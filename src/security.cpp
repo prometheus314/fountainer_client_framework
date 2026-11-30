@@ -223,7 +223,8 @@ Status SecurityConfiguration::set_tls(TlsCredentials credentials)
     return ok();
 }
 
-// Merkt die KID (der Client gibt sie an die Session weiter) und ersetzt
+// Merkt die KID (nur zur Auskunft ueber kid(); im Handshake entscheidet
+// der Provider anhand der vom Geraet angebotenen KIDs) und ersetzt
 // den Provider durch einen FixedCredentialProvider mit einer Kopie des
 // Schluessels. Ein zuvor gesetzter eigener Provider geht dabei verloren.
 Status SecurityConfiguration::set_hmac(HmacCredentials credentials)

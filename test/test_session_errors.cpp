@@ -87,7 +87,6 @@ struct Harness {
     {
         ControllerSessionConfig config;
         config.credentials = std::make_shared<FixedCredentialProvider>("1", HmacKey{std::vector<std::uint8_t>(32, 0x42)});
-        config.kid = "1";
         return config;
     }
 
@@ -766,7 +765,6 @@ TEST_CASE("an exception from the credential provider fails the handshake")
 {
     ControllerSessionConfig config;
     config.credentials = std::make_shared<ThrowingProvider>();
-    config.kid = "1";
     Harness h(std::move(config));
 
     h.session->on_transport_open();

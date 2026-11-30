@@ -71,7 +71,6 @@ struct Harness {
         ControllerSessionConfig config;
         config.credentials = std::make_shared<FixedCredentialProvider>(
             "1", HmacKey{std::vector<std::uint8_t>(32, 0x42)});
-        config.kid = "1";
         config.expected_device_id = std::move(expected_device);
         return config;
     }

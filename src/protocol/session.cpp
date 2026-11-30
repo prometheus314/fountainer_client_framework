@@ -234,7 +234,7 @@ void ControllerSession::warn(std::string reason, std::string type,
 void ControllerSession::on_transport_open()
 {
     // Frische Nonce und Zaehler pro Verbindung — Anti-Replay haengt daran.
-    auth_ = AuthContext{{}, config_.kid, {}, random_nonce_b64(), ""};
+    auth_ = AuthContext{{}, {}, {}, random_nonce_b64(), ""};
     replay_ = AntiReplay{};
     s2c_seq_ = 0;
     msg_seq_ = 0;

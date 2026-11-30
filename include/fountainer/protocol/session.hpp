@@ -48,7 +48,6 @@ std::string_view to_string(SessionState state) noexcept;
 // fuer alle Verbindungen dieser Instanz.
 struct ControllerSessionConfig {
     std::shared_ptr<CredentialProvider> credentials;
-    std::string kid = "1";                 // den wir dem Geraet anbieten
     std::string expected_device_id;        // "" = jede Identitaet zulassen
     std::shared_ptr<OtaPolicy> ota_policy; // nullptr = NoUpdatePolicy
     std::chrono::milliseconds handshake_timeout{15000};

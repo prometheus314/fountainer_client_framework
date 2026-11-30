@@ -404,11 +404,8 @@ struct Client::Impl {
     {
         if (session) return;
 
-        // Ohne set_hmac() (nur eigener CredentialProvider) ist kid() leer;
-        // dann gilt "1" als Vorgabe.
         protocol::ControllerSessionConfig config;
         config.credentials = security.credentials();
-        config.kid = security.kid().empty() ? "1" : security.kid();
         config.expected_device_id = security.expected_device_id();
         config.ota_policy = ota_policy;
         config.handshake_timeout = options.handshake_timeout;
